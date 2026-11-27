@@ -1033,6 +1033,58 @@ var LiquidGlass = (() => {
     return { light: { width, height: height2, data: light }, shadow: { width, height: height2, data: shade }, mask: { width, height: height2, data: mask }, pad };
   }
 
+  // src/watch.ts
+  var looks = /* @__PURE__ */ new Set();
+  var QUIET = 30;
+  var REST = 1e3;
+  var EVENTS = ["scroll", "wheel", "pointermove", "pointerdown", "pointerup", "touchmove", "keydown", "transitionrun", "animationstart", "load", "play", "seeked"];
+  var frame = 0;
+  var timer = 0;
+  var quiet = 0;
+  function watch(look2) {
+    looks.add(look2);
+    if (looks.size === 1) listen(true);
+    wake();
+    return () => {
+      if (looks.delete(look2) && !looks.size) listen(false);
+    };
+  }
+  function wake() {
+    quiet = 0;
+    if (frame || !looks.size) return;
+    clearTimeout(timer);
+    timer = 0;
+    frame = requestAnimationFrame(tick);
+  }
+  function tick() {
+    frame = 0;
+    if (!looks.size) return;
+    let saw = false;
+    for (const look2 of [...looks]) saw = look2() || saw;
+    quiet = saw ? 0 : quiet + 1;
+    if (quiet < QUIET) frame = requestAnimationFrame(tick);
+    else timer = window.setTimeout(() => {
+      timer = 0;
+      frame = requestAnimationFrame(tick);
+    }, REST);
+  }
+  function listen(on) {
+    for (const type of EVENTS) {
+      if (on) document.addEventListener(type, wake, { capture: true, passive: true });
+      else document.removeEventListener(type, wake, { capture: true });
+    }
+    if (on) {
+      window.addEventListener("resize", wake);
+      document.addEventListener("visibilitychange", wake);
+    } else {
+      window.removeEventListener("resize", wake);
+      document.removeEventListener("visibilitychange", wake);
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      frame = timer = 0;
+    }
+  }
+
   // src/webgl.ts
   function isBackdropSource(el) {
     return !!el && (el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement);
@@ -1673,21 +1725,16 @@ void main() {
   var glasses = /* @__PURE__ */ new Set();
   var watchers = /* @__PURE__ */ new Set();
   var stale = false;
+  var looked = 0;
   var SOURCE_ATTRIBUTES = ["src", "srcset", "crossorigin", "id", "class"];
-  var frame = 0;
-  var timer = 0;
-  var quiet = 0;
-  var listening = false;
   var mutations = null;
-  var QUIET = 30;
-  var REST = 1e3;
-  var EVENTS = ["scroll", "wheel", "pointermove", "pointerdown", "pointerup", "touchmove", "keydown", "transitionrun", "animationstart", "load", "play", "seeked"];
-  function watchSources(look) {
-    watchers.add(look);
-    listen(true);
+  var unwatch = null;
+  function watchSources(look2) {
+    watchers.add(look2);
+    listen2(true);
     return () => {
-      watchers.delete(look);
-      if (!glasses.size && !watchers.size) listen(false);
+      watchers.delete(look2);
+      if (!glasses.size && !watchers.size) listen2(false);
     };
   }
   var changed = () => {
@@ -1702,39 +1749,19 @@ void main() {
     }
     return jobs.length > 0 && renderer().flush(jobs);
   }
-  function wake() {
-    quiet = 0;
-    if (frame || !(glasses.size || watchers.size)) return;
-    clearTimeout(timer);
-    timer = 0;
-    frame = requestAnimationFrame(tick);
-  }
-  function tick() {
-    frame = 0;
-    if (!glasses.size && !watchers.size) return;
-    if (stale) {
+  function look() {
+    const now = performance.now();
+    if (stale || now - looked > REST / 2) {
       stale = false;
-      for (const look of [...watchers]) look();
+      for (const w of [...watchers]) w();
     }
-    const drew = !document.hidden && drawDue();
-    quiet = drew ? 0 : quiet + 1;
-    if (quiet < QUIET) frame = requestAnimationFrame(tick);
-    else timer = window.setTimeout(() => {
-      timer = 0;
-      stale = true;
-      frame = requestAnimationFrame(tick);
-    }, REST);
+    looked = now;
+    return !document.hidden && drawDue();
   }
-  function listen(on) {
-    if (on === listening) return;
-    listening = on;
-    for (const type of EVENTS) {
-      if (on) document.addEventListener(type, wake, { capture: true, passive: true });
-      else document.removeEventListener(type, wake, { capture: true });
-    }
+  function listen2(on) {
+    if (on === !!unwatch) return;
     if (on) {
-      window.addEventListener("resize", wake);
-      document.addEventListener("visibilitychange", wake);
+      unwatch = watch(look);
       for (const type of ["load", "error"]) document.addEventListener(type, changed, { capture: true, passive: true });
       mutations = new MutationObserver((records) => {
         if (records.some((r) => r.type === "childList" || SOURCE_ATTRIBUTES.includes(r.attributeName))) stale = true;
@@ -1742,14 +1769,11 @@ void main() {
       });
       mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "hidden", ...SOURCE_ATTRIBUTES] });
     } else {
+      unwatch?.();
+      unwatch = null;
       mutations?.disconnect();
       mutations = null;
-      window.removeEventListener("resize", wake);
-      document.removeEventListener("visibilitychange", wake);
       for (const type of ["load", "error"]) document.removeEventListener(type, changed, { capture: true });
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-      frame = timer = 0;
     }
   }
   var boxOf = (r) => ({ x: r.left, y: r.top, w: r.width, h: r.height });
@@ -1783,7 +1807,7 @@ void main() {
       this.canvas.dataset.lgLayer = "backdrop";
       this.canvas.style.cssText = "position:absolute;z-index:-2;pointer-events:none;margin:0;padding:0;border:0;border-radius:inherit;display:block;";
       glasses.add(this);
-      listen(true);
+      listen2(true);
       wake();
     }
     setSource(source) {
@@ -1865,7 +1889,7 @@ void main() {
     destroy() {
       glasses.delete(this);
       this.canvas.remove();
-      if (!glasses.size && !watchers.size) listen(false);
+      if (!glasses.size && !watchers.size) listen2(false);
     }
   };
 
@@ -2010,12 +2034,12 @@ void main() {
       const prev = this.options;
       this.options = resolve([fromCss(getComputedStyle(this.el)), fromData(this.el), this.js], this.host.env());
       this.glNow = this.glSource();
-      const watch = !!this.options.backdropSource && !this.shape && shaderHere();
-      if (watch && !this.unwatch) {
+      const watch2 = !!this.options.backdropSource && !this.shape && shaderHere();
+      if (watch2 && !this.unwatch) {
         this.unwatch = watchSources(() => {
           if (this.glSource() !== this.glNow) this.refresh();
         });
-      } else if (!watch) {
+      } else if (!watch2) {
         this.unwatch?.();
         this.unwatch = null;
       }
@@ -3444,7 +3468,7 @@ void main() {
       this.parent = parent;
       if (!this.parent) return;
       const lr = this.layer.getBoundingClientRect();
-      const look = this.members.map((m) => {
+      const look2 = this.members.map((m) => {
         const source = this.sourceOf(m);
         if (!source) return { m, source, ok: false, fixed: false, z: "", box: null, radii: null };
         if (!m.look || m.look.version !== m.version) {
@@ -3464,10 +3488,10 @@ void main() {
         return { m, source, ...m.look };
       });
       const counts = /* @__PURE__ */ new Map();
-      for (const l of look) if (l.ok) counts.set(l.source.key, (counts.get(l.source.key) ?? 0) + 1);
+      for (const l of look2) if (l.ok) counts.set(l.source.key, (counts.get(l.source.key) ?? 0) + 1);
       const key = most(counts, this.key);
-      const first = look.find((l) => l.ok && l.source.key === key);
-      const candidates = look.filter((l) => l.ok && l.source.key === key && l.fixed === first.fixed && l.z === first.z);
+      const first = look2.find((l) => l.ok && l.source.key === key);
+      const candidates = look2.filter((l) => l.ok && l.source.key === key && l.fixed === first.fixed && l.z === first.z);
       const boxes = [];
       const apart = candidates.filter((l) => {
         const r = l.box;
@@ -3631,9 +3655,9 @@ void main() {
      * own as can be, and it starts `mapMargin` px before the first member: on elements at whole px, every map's
      * rectangle is then at whole px too (Skia takes another pass for an image whose place and size both aren't).
      */
-    async align(looks) {
+    async align(looks2) {
       const grids = [];
-      await Promise.all(looks.map((l) => {
+      await Promise.all(looks2.map((l) => {
         const s = l.source, g = s.src.grid, mm = s.src.mapMargin;
         const px = Math.max(1, Math.floor(g.px + 1e-6)), py = Math.max(1, Math.floor(g.py + 1e-6));
         let ref = grids.find((r) => r.tables === s.tables && r.px === px && r.py === py);
@@ -3658,17 +3682,17 @@ void main() {
       if (this.sharers(key).length < 2) return;
       await this.align(this.sharers(key));
       if (this.destroyed) return;
-      let looks = this.sharers(key);
-      if (this.implicit) looks = near(looks);
-      if (looks.length < 2) return;
+      let looks2 = this.sharers(key);
+      if (this.implicit) looks2 = near(looks2);
+      if (looks2.length < 2) return;
       const atlas = this.atlas;
-      if (atlas && looks.every((l) => atlas.placed.get(l.m.el) === placeSig(l.source, l.box))) return;
-      const fixed = looks[0].cs.position === "fixed";
-      const x0 = Math.min(...looks.map((l) => l.rect.left)), y0 = Math.min(...looks.map((l) => l.rect.top));
-      const w = Math.max(...looks.map((l) => l.rect.right)) - x0, h = Math.max(...looks.map((l) => l.rect.bottom)) - y0;
-      const imgs = await Promise.all(looks.map((l) => Promise.all(l.source.hrefs.map(image))));
+      if (atlas && looks2.every((l) => atlas.placed.get(l.m.el) === placeSig(l.source, l.box))) return;
+      const fixed = looks2[0].cs.position === "fixed";
+      const x0 = Math.min(...looks2.map((l) => l.rect.left)), y0 = Math.min(...looks2.map((l) => l.rect.top));
+      const w = Math.max(...looks2.map((l) => l.rect.right)) - x0, h = Math.max(...looks2.map((l) => l.rect.bottom)) - y0;
+      const imgs = await Promise.all(looks2.map((l) => Promise.all(l.source.hrefs.map(image))));
       if (this.destroyed) return;
-      const items = looks.map((l, i) => {
+      const items = looks2.map((l, i) => {
         const map = l.source.map, img = imgs[i];
         return { img, x: l.rect.left - x0 + map.x, y: l.rect.top - y0 + map.y, w: map.w, h: map.h, kx: img[0].naturalWidth / map.w, ky: img[0].naturalHeight / map.h, tables: l.source.tables, maps: l.source.src.tables };
       });
@@ -3691,14 +3715,14 @@ void main() {
       }));
       if (this.destroyed) return;
       let keyUrl = null;
-      if (looks[0].source.src.key) {
+      if (looks2[0].source.src.key) {
         const d = devicePixelRatio || 1, cv = document.createElement("canvas");
         cv.width = Math.max(1, Math.round(w * d));
         cv.height = Math.max(1, Math.round(h * d));
         const ctx = cv.getContext("2d");
         ctx.fillStyle = "#000";
         ctx.fillRect(0, 0, cv.width, cv.height);
-        for (const l of looks) {
+        for (const l of looks2) {
           const px = l.source.src.key.pixels;
           ctx.putImageData(new ImageData(px.data, px.width, px.height), Math.round((l.rect.left - x0) * d), Math.round((l.rect.top - y0) * d));
         }
@@ -3706,17 +3730,17 @@ void main() {
         await predecode(keyUrl);
         if (this.destroyed) return;
       }
-      const mapMargin = Math.max(...looks.map((l) => -l.source.map.y));
-      if (!fixed && getComputedStyle(parent).position === "static" && looks.every((l) => l.cs.position === "static" || l.cs.position === "relative")) {
-        if (this.implicit && this.savedParentPosition === null && !canPosition(parent, new Set(looks.map((l) => l.m.el)))) return;
+      const mapMargin = Math.max(...looks2.map((l) => -l.source.map.y));
+      if (!fixed && getComputedStyle(parent).position === "static" && looks2.every((l) => l.cs.position === "static" || l.cs.position === "relative")) {
+        if (this.implicit && this.savedParentPosition === null && !canPosition(parent, new Set(looks2.map((l) => l.m.el)))) return;
         this.savedParentPosition ??= parent.style.position;
         parent.style.position = "relative";
       }
       const placed = /* @__PURE__ */ new Map();
       this.atlas = { w, h, fixed, placed, classes: drawn, mapMargin, key: keyUrl };
-      this.placeLayer(looks[0].cs, fixed, x0, y0, w, h);
+      this.placeLayer(looks2[0].cs, fixed, x0, y0, w, h);
       const lr = this.layer.getBoundingClientRect();
-      for (const l of looks) {
+      for (const l of looks2) {
         const r = l.m.el.getBoundingClientRect();
         if (Math.abs(r.left - lr.left - (l.rect.left - x0)) > 0.01 || Math.abs(r.top - lr.top - (l.rect.top - y0)) > 0.01) continue;
         placed.set(l.m.el, placeSig(l.source, { x: r.left - lr.left, y: r.top - lr.top, w: r.width, h: r.height }));
