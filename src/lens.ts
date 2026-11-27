@@ -18,7 +18,7 @@
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
 import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, outlineShadow, tintGains, type Radii } from './optics.ts';
-import { encodeTables, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, supportsSvgBackdrop, svgEl, toDataURL } from './dom.ts';
+import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, svgEl, toDataURL } from './dom.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
 
@@ -64,7 +64,7 @@ function smoothKernel(point: boolean): Record<string, string | number> {
 let nextId = 0;
 
 /** Whether glass here is drawn by a shader, given a source: where the compositor can't bend, or when asked for. */
-const shaderHere = () => !supportsSvgBackdrop() || !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
+const shaderHere = () => !engine().backdrop || !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
 
 // what a page got wrong with a backdropSource, said once per source
 const warned = new WeakSet<Element>(), warnedNames = new Set<string>();
@@ -366,12 +366,17 @@ export class Lens {
     };
   }
 
+  /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
+  private bendsWith(gl: boolean) {
+    const o = this.options;
+    return !blurOnly() && (engine().backdrop || gl) && o.refraction > 0 && o.variant !== 'identity';
+  }
+
   /** What, in the options, decides which filter nodes there are. */
   private structureKey() {
     const o = this.options;
     const gl = !!this.glNow;
-    const bends = (supportsSvgBackdrop() || gl) && o.refraction > 0 && o.variant !== 'identity';
-    return [bends, gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
+    return [this.bendsWith(gl), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
   }
 
   /**
@@ -563,7 +568,7 @@ export class Lens {
     this.reach = 0;
     this.mapKey = '';
     const source = this.glNow;
-    this.bends = (supportsSvgBackdrop() || !!source) && o.refraction > 0 && o.variant !== 'identity';
+    this.bends = this.bendsWith(!!source);
     if (!source || !this.bends) {
       this.gl?.destroy();
       this.gl = null;

@@ -406,14 +406,20 @@ function installStyles() {
   register("--glass-strength", "<number>", false, "1");
   for (const { name, syntax } of NUMBER_PROPERTIES) register(name, syntax, true, String(UNSET));
 }
-function supportsSvgBackdrop() {
-  if (globalThis.LIQUID_GLASS_FALLBACK) return false;
+var detected = null;
+function engine() {
+  if (detected) return detected;
+  const backdrop = chromium() && !globalThis.LIQUID_GLASS_MIRROR;
+  return detected = { backdrop, stash: backdrop };
+}
+function chromium() {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent;
   const brands = navigator.userAgentData?.brands ?? [];
   if (brands.some((b) => /Chromium|Google Chrome|Microsoft Edge|Electron/.test(b.brand))) return true;
   return /\b(Chrome|Chromium|Electron)\//.test(ua) && !/\bEdge\//.test(ua);
 }
+var blurOnly = () => !!globalThis.LIQUID_GLASS_FALLBACK;
 
 // src/optics.ts
 var IOR = 1.5;
@@ -1872,7 +1878,7 @@ function smoothKernel(point) {
   return { order: 4, targetX: 2, targetY: 2, kernelMatrix: k.flatMap((a) => k.map((b) => a * b)).join(" "), divisor: 64 };
 }
 var nextId = 0;
-var shaderHere = () => !supportsSvgBackdrop() || !!globalThis.LIQUID_GLASS_WEBGL;
+var shaderHere = () => !engine().backdrop || !!globalThis.LIQUID_GLASS_WEBGL;
 var warned = /* @__PURE__ */ new WeakSet();
 var warnedNames = /* @__PURE__ */ new Set();
 function warnOnce(about, ...message) {
@@ -2128,12 +2134,16 @@ var Lens = class {
       mapMargin: this.margin
     };
   }
+  /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
+  bendsWith(gl) {
+    const o = this.options;
+    return !blurOnly() && (engine().backdrop || gl) && o.refraction > 0 && o.variant !== "identity";
+  }
   /** What, in the options, decides which filter nodes there are. */
   structureKey() {
     const o = this.options;
     const gl = !!this.glNow;
-    const bends = (supportsSvgBackdrop() || gl) && o.refraction > 0 && o.variant !== "identity";
-    return [bends, gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? "point" : "pixel"), o.distortion > 0, o.opacity < 1, o.variant === "identity", o.magnify, this.isFree(), this.capped(), this.filled() ? this.host.env().dark ? "darken" : "lighten" : "", this.keyed()].join();
+    return [this.bendsWith(gl), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? "point" : "pixel"), o.distortion > 0, o.opacity < 1, o.variant === "identity", o.magnify, this.isFree(), this.capped(), this.filled() ? this.host.env().dark ? "darken" : "lighten" : "", this.keyed()].join();
   }
   /**
    * The element a shader bends as this glass's backdrop, or null: the compositor bends what's behind (Chromium), no
@@ -2304,7 +2314,7 @@ var Lens = class {
     this.reach = 0;
     this.mapKey = "";
     const source = this.glNow;
-    this.bends = (supportsSvgBackdrop() || !!source) && o.refraction > 0 && o.variant !== "identity";
+    this.bends = this.bendsWith(!!source);
     if (!source || !this.bends) {
       this.gl?.destroy();
       this.gl = null;

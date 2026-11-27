@@ -195,17 +195,39 @@ export function installStyles() {
 }
 
 /**
- * Whether `backdrop-filter: url(#svg-filter)` bends the backdrop here: Chromium (and so Electron) does; Firefox and
- * Safari accept the syntax but draw nothing, so there the glass is drawn by a shader over the backdrop the page names
- * (GlassOptions.backdropSource, webgl.ts), or falls back to a plain blur (with its light, fill and shadow).
- * globalThis.LIQUID_GLASS_FALLBACK = true forces the fallback.
+ * What the browser does with the glass's SVG filter, detected once.
+ *
+ * `backdrop`: `backdrop-filter: url(#svg-filter)` bends what's behind the element. Chromium (and so Electron) does;
+ * Safari and Firefox accept the syntax but draw nothing, so there the glass runs the same filter as a CSS `filter` over
+ * a copy of what's behind it (mirror.ts).
+ *
+ * `stash`: chaining two filters, so that a map the fringe's three passes read is drawn once, pays. Chromium sends a
+ * filter to the GPU as a tree and draws a node once per read, and a filter there reads past its region; WebKit clips
+ * a filter's input to its region, so a map stashed beside the element is gone by the next filter.
+ *
+ * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
+ * test them against it).
  */
-export function supportsSvgBackdrop(): boolean {
-  // set to see (or test) what other browsers get
-  if ((globalThis as { LIQUID_GLASS_FALLBACK?: boolean }).LIQUID_GLASS_FALLBACK) return false;
+export interface Engine {
+  backdrop: boolean;
+  stash: boolean;
+}
+
+let detected: Engine | null = null;
+
+export function engine(): Engine {
+  if (detected) return detected;
+  const backdrop = chromium() && !(globalThis as { LIQUID_GLASS_MIRROR?: boolean }).LIQUID_GLASS_MIRROR;
+  return (detected = { backdrop, stash: backdrop });
+}
+
+function chromium(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent;
   const brands = (navigator as Navigator & { userAgentData?: { brands: { brand: string }[] } }).userAgentData?.brands ?? [];
   if (brands.some((b) => /Chromium|Google Chrome|Microsoft Edge|Electron/.test(b.brand))) return true;
   return /\b(Chrome|Chromium|Electron)\//.test(ua) && !/\bEdge\//.test(ua);
 }
+
+/** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
+export const blurOnly = () => !!(globalThis as { LIQUID_GLASS_FALLBACK?: boolean }).LIQUID_GLASS_FALLBACK;

@@ -135,6 +135,8 @@ export declare class Lens {
             pixels: Pixels;
         } | null;
     } | null;
+    /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
+    private bendsWith;
     /** What, in the options, decides which filter nodes there are. */
     private structureKey;
     /**
