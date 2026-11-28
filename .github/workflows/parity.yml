@@ -1,0 +1,59 @@
+# The glass must look the same in Chrome, Safari and Firefox: test/parity/run.mjs, in all three, on every pull request.
+name: parity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: parity
+    # Intel: on GitHub's Apple Silicon runners (macos-latest) Safari composites flat colours but rasterizes no text,
+    # gradient or image, so the gate couldn't see Safari's glass there. Here all three browsers draw the page
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Chrome, Firefox, and Safari's WebDriver
+        run: |
+          # Chrome Stable as Chrome for Testing, which doesn't update itself: the image's Google Chrome updated from 151
+          # to 158 during a job, and the gate fails when Chrome changes under it
+          platform=$([ "$(uname -m)" = arm64 ] && echo mac-arm64 || echo mac-x64)
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')).channels.Stable.downloads.chrome; console.log(d.find((x) => x.platform === '$platform').url)")
+          curl -fsSL "$url" -o "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          chrome="$RUNNER_TEMP/chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+          "$chrome" --version
+          [ -x /Applications/Firefox.app/Contents/MacOS/firefox ] || brew install --cask firefox
+          # LaunchServices opens Firefox (the gate captures its window); a quarantined app waits on Gatekeeper first
+          xattr -l /Applications/Firefox.app
+          sudo xattr -dr com.apple.quarantine /Applications/Firefox.app
+          sudo safaridriver --enable
+          /Applications/Firefox.app/Contents/MacOS/firefox --version
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+      - run: pnpm test:parity
+      # the gate must catch glass bent wrong in Safari and Firefox: this fails if any case lets it through
+      - if: ${{ !cancelled() }}
+        run: pnpm test:parity --self-check
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity
+          path: test/parity/out/
