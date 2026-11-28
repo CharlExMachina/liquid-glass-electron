@@ -53,7 +53,7 @@ Options can also come from data attributes (`data-glass-refraction="0.4"`, `data
 | Bars over scrolling content | glass on a fixed/sticky bar; `scrollEdge(scroller, { style: 'soft' })` | `demo/demos/scroll.js` |
 | Apple's button styles | `glassButton(el, 'glass' \| 'prominent')`; accent from `--glass-accent` | `demo/demos/buttons.js` |
 | Glass over video, canvas, CSS animation | Nothing special: it bends whatever is drawn behind it, live | `demo/demos/video.js`, `demo/demos/drag.js` |
-| A website whose glass also bends in Safari and Firefox | Name the picture behind the glass: `backdropSource`. Read [Websites](#websites-safari-and-firefox) first | `demo/web/minimal.html`, `demo/web/web.js` |
+| A website whose glass also bends in Safari and Firefox | Nothing special: there the glass bends a live copy of the page behind it. Read [Websites](#websites-safari-and-firefox) | `demo/web/minimal.html` |
 | Apple's glass as macOS 27 draws it | `variant: 'regular'` or `'clear'` (both frosted, `clear` more so with less colour, a lens along the rim; in a focused window as macOS draws them there, `clear` unfrosted; measured against SwiftUI's own, `pnpm test:native`); no variant for liquidglass's sharp bending; `blurAmount` for your own frost | `demo/demos/appearance.js`, `native/Glass.swift` |
 | Dark mode, Tinted, accessibility | `setEnvironment({ dark, appearance: 'tinted', reduceTransparency, increaseContrast, reduceMotion })` | `demo/demos/appearance.js` |
 | Glass that looks as macOS's does in the window in use (clear glass unfrosted, both lit along their edges) | automatic: the variants follow `document.hasFocus()`; `setEnvironment({ active: true })` (or `false`) fixes it, e.g. for screenshots | `demo/demos/appearance.js` |
@@ -85,15 +85,16 @@ Options can also come from data attributes (`data-glass-refraction="0.4"`, `data
    off. Fade glass with its own `opacity` or `strength`.
 3. **The element's own border isn't drawn** (the light is a `border-image`). Use `edgeHighlight`.
 4. **Glass needs something behind it** to look like glass: photos, colour, text. Over a flat colour it's just a tint.
-5. **Only Chromium bends whatever is behind the glass** (Electron is Chromium). Safari and Firefox bend the picture
-   named by `backdropSource` and nothing else; without one the glass falls back to a blur. Containers and glass inside
-   glass get no further than that picture there.
+5. **Only Chromium's compositor bends whatever is behind the glass** (Electron is Chromium). In Safari and Firefox
+   the glass runs the same filter over a live copy of the page behind it (`[data-lg-layer="mirror"]`, inert, in a
+   shadow root). Glass inside glass sees the page there, not the outer glass; in Safari the fringe is one bend.
 6. **CSP:** `img-src` must allow `data:`.
 
 ## Websites: Safari and Firefox
 
-Electron and Chrome need nothing from this section. Safari and Firefox can't bend what's behind an element, so there
-the glass bends one picture the page names, `backdropSource`, with a WebGL2 shader; Chromium ignores the option. Start
+Nothing in this section is needed any more: in Safari and Firefox the glass bends a live copy of the page behind it,
+whatever the page is. What follows is the WebGL2 shader those browsers used before, over one picture the page names
+(`backdropSource`); it runs now only with `globalThis.LIQUID_GLASS_WEBGL = true`, and goes in a later release. Start
 from `demo/web/minimal.html` in the repository (one file, about 50 lines;
 https://github.com/CharlExMachina/liquid-glass-electron/blob/main/demo/web/minimal.html), or this:
 

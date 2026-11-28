@@ -25,8 +25,8 @@ nothing on screen changes it costs nothing at all.
   glass only while it's held. Any shape works, including any SVG path.
 - **Easy to drop in:** `glass(el)`, or `data-glass` on an element; options as data attributes or CSS custom properties.
   One ES module, TypeScript types, no dependencies. It runs in sandboxed, context-isolated renderers under a strict
-  Content-Security-Policy. In Safari and Firefox, which can't bend what's behind an element, it bends a picture the
-  page names with a shader ([Safari and Firefox](#safari-and-firefox)), and is a plain blur otherwise.
+  Content-Security-Policy. In Safari and Firefox, which can't bend what's behind an element, the same filter bends a
+  live copy of the page behind the glass ([Safari and Firefox](#safari-and-firefox)).
 
 ## Install
 
@@ -162,7 +162,7 @@ And this library's:
 | `surface` | – | How the glass's surface changes what it shows, per pixel, as no blend can: two images' URLs, greys stretched over the element, a gain and an offset (½ is none): out = gain × glass + offset. Apple's knobs add light at the rim and take it away at the edge (the controls page measures and draws macOS's). In CSS, `--glass-surface: url(…) url(…)` |
 | `tint` | – | The colour `tintStrength` multiplies toward |
 | `backdrop` | – | CSS filter functions applied before the glass, as written (`blur(2px) saturate(1.4)`), for a look already written in CSS |
-| `backdropSource` | – | What's behind the glass, for Safari and Firefox: an `<img>`, `<video>` or `<canvas>` (or a selector for one), which the glass there bends with a shader ([Safari and Firefox](#safari-and-firefox)). Chromium doesn't need it |
+| `backdropSource` | – | What's behind the glass for the WebGL shader: an `<img>`, `<video>` or `<canvas>` (or a selector for one). Only used with `globalThis.LIQUID_GLASS_WEBGL = true`; no browser needs it ([Safari and Firefox](#safari-and-firefox)) |
 | `interactive` | false | Apple's `.interactive()`: a press grows the glass, bends it more and lights it where it's pressed |
 | `press`, `pressBulge` | –, 0.25 | What a press does: `bulge` (bend more), `flatten` (button mode), `none` |
 | `elasticity` | 0.15 | Floating glass stretches along the way it's dragged, by how fast, and springs back. 0 = rigid |
@@ -196,8 +196,29 @@ so changing them, even every frame, rebuilds nothing.
 
 ## Safari and Firefox
 
-Only Chromium's `backdrop-filter` takes an SVG filter, and no browser lets a page read the pixels behind an element. So
-in Safari and Firefox the glass bends what the page tells it is behind: an `<img>`, a `<video>` or a `<canvas>`.
+Only Chromium's `backdrop-filter` takes an SVG filter. Every browser runs one as a `filter` on an element's own
+content, though, so in Safari and Firefox each glass holds a copy of the page behind it, laid out as the page is and
+placed where it lines up with it, and runs its own filter over that: the same glass, over any DOM, with nothing to
+name. Nothing in the page changes for it.
+
+- **The copy** is a deep clone of the body in a shadow root (its ids, forms and radio groups are its own, and the
+  page's selectors and scripts don't see it), styled by the page's stylesheets, with every glass in it left hollow
+  (its box kept, nothing drawn). It's inert and hidden from assistive technology; the glass's own content takes the
+  pointer and the keyboard as before.
+- **It stays live.** Each change to the document is made to the copy as it happens. What changes without one (what's
+  typed, scroll positions, a canvas's or a video's pixels, script animations, rules a script inserted) is copied
+  every frame while anything is going on, once a second otherwise. Frames are copied empty and media without what
+  plays: a copy never loads or runs anything.
+- **What it costs** is the copy's own style, layout and paint, once per glass: cheap for one card or toolbar, more for
+  many glass elements over a big page.
+- **Where it differs from Chromium:** WebKit can't add up the fringe's three bends (it draws a bent second input of a
+  filter primitive from the wrong place), so in Safari the fringe is one bend. Glass behind other glass sees the page,
+  not that glass. Elements painted over the glass are in its copy too.
+
+The rest of this section is the shader the glass was drawn with there before: it now runs only when
+`globalThis.LIQUID_GLASS_WEBGL = true` asks for it (`pnpm test:web` does), and goes in a later release.
+
+The shader bends what the page tells it is behind: an `<img>`, a `<video>` or a `<canvas>`.
 
 ```js
 glass(nav, { backdropSource: '#hero' });            // a selector, or the element itself
@@ -496,10 +517,10 @@ liquidglass's look is two; its blur fill and dark cap add nodes Skia draws with 
 
 ## Limitations
 
-- **Only Chromium bends whatever is behind the glass.** Electron, Chrome and Edge do; Firefox and Safari accept the
-  syntax but draw nothing. There the glass bends a picture the page names, with a shader
-  ([Safari and Firefox](#safari-and-firefox)), and without one it's a plain blur with its light, fill and shadow
-  (`globalThis.LIQUID_GLASS_FALLBACK = true` shows what that looks like).
+- **Only Chromium's compositor bends whatever is behind the glass.** Electron, Chrome and Edge do; Firefox and Safari
+  accept the syntax but draw nothing. There the glass bends a live copy of the page behind it
+  ([Safari and Firefox](#safari-and-firefox)). `globalThis.LIQUID_GLASS_FALLBACK = true` shows the plain blur (frost,
+  light, fill and shadow, nothing bent).
 - **On a display whose colour profile has another tone curve than sRGB's** (a calibrated monitor's, say), Chromium
   converts the glass's maps on their way to the screen, greys too, and everything under the glass moves down by some
   px: 4 px for a map of no shift at a scale of 100 on the Dell this was found on (its profile's curve is a gamma of
