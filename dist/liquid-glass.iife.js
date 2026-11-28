@@ -2093,8 +2093,11 @@ ${inner}
     // the page's stylesheets (those outside its body), and each's copy
     sheets;
     sheetCopies = [];
-    // the viewport, placed (and scaled, as the glass is) so that it lines up with the page; and in it, where the
-    // document's top left is (the initial containing block), scrolled as the page is
+    // what the copy holds of the page: the filter's region (see setSize); in it the viewport, placed (and scaled, as the
+    // glass is) so that it lines up with the page; and in that, where the document's top left is (the initial
+    // containing block), scrolled as the page is
+    held;
+    reach = 0;
     viewport;
     icb;
     // the copies of the root and the body, and of every node in the body that's copied
@@ -2131,7 +2134,10 @@ ${inner}
       this.icb = document.createElement("div");
       this.icb.style.cssText = "all:initial;display:block;position:absolute;";
       this.viewport.append(this.icb);
-      this.root.append(this.sheets, this.viewport);
+      this.held = document.createElement("div");
+      this.held.style.cssText = "all:initial;display:block;position:absolute;overflow:clip;";
+      this.held.append(this.viewport);
+      this.root.append(this.sheets, this.held);
       mirrors.add(this);
       start();
     }
@@ -2143,11 +2149,23 @@ ${inner}
       this.clip.style.display = css === "none" ? "none" : "";
       if (css !== "none") wake();
     }
-    /** The glass's border box: its size, and its borders (the clip is placed in its padding box). */
-    setSize(w, h) {
+    /**
+     * The glass's border box: its size, and its borders (the clip is placed in its padding box); and how far past it the
+     * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
+     * the left as its outsets for the filter reach (it adds up displacements' half scales), and fits that in the region
+     * as if it started where the region does: past a region that reaches less far, the copy would be drawn moved right
+     * and down by the difference.
+     */
+    setSize(w, h, reach) {
       const cs = getComputedStyle(this.glass);
       Object.assign(this.clip.style, { left: `${-(parseFloat(cs.borderLeftWidth) || 0)}px`, top: `${-(parseFloat(cs.borderTopWidth) || 0)}px`, width: `${w}px`, height: `${h}px` });
       Object.assign(this.host.style, { width: `${w}px`, height: `${h}px` });
+      Object.assign(this.held.style, { left: `${-reach}px`, top: `${-reach}px`, width: `${w + 2 * reach}px`, height: `${h + 2 * reach}px` });
+      if (reach !== this.reach) {
+        this.reach = reach;
+        this.placed = "";
+        this.place();
+      }
     }
     destroy() {
       mirrors.delete(this);
@@ -2368,8 +2386,8 @@ ${inner}
       const sx = (Math.round(r.left) - r.left) / kx, sy = (Math.round(r.top) - r.top) / ky;
       Object.assign(this.host.style, { left: `${sx}px`, top: `${sy}px` });
       Object.assign(this.viewport.style, {
-        left: `${-r.left / kx - sx}px`,
-        top: `${-r.top / ky - sy}px`,
+        left: `${-r.left / kx - sx + this.reach}px`,
+        top: `${-r.top / ky - sy + this.reach}px`,
         width: `${doc.clientWidth}px`,
         height: `${doc.clientHeight}px`,
         transform: kx === 1 && ky === 1 ? "" : `scale(${1 / kx}, ${1 / ky})`
@@ -3282,7 +3300,6 @@ ${inner}
     /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
     place() {
       const { w, h } = this, m = this.margin;
-      this.mirror?.setSize(w, h);
       for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
       if (this.surface) for (const image2 of this.surface.images) setAttrs(image2, { x: 0, y: 0, width: w, height: h });
       if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
@@ -3305,6 +3322,7 @@ ${inner}
         const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
         const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
         setAttrs(this.main, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
+        this.mirror?.setSize(w, h, g);
         return;
       }
       if (this.options.bevelMode === 4 && !stashed) {
