@@ -94,6 +94,13 @@ export declare function installStyles(): void;
  * needs the copy of the page held to it (mirror.ts, setSize); a region that reaches as far as the outsets is right in
  * both.
  *
+ * `kernelFirst`: the browser draws a filter's input where the region says only while a kernel (feConvolveMatrix,
+ * feGaussianBlur) reads the source first. Safari 26 does: of the gate's cases only `unsmoothed` has neither (no frost,
+ * `smooth: false`), and there Safari 26.6 at 1× drew the copy of the page 4 px down the page — its glass is Chrome's
+ * glass over that page moved down 4 px to 0.01 of a level, while every other case is where Chrome has it. The copy,
+ * the region and WebKit's outsets for the filter (198 px against a region of 211) are all as they are in the cases
+ * that are right. So where nothing else does, the glass puts a kernel of one tap in front of the bend (lens.ts).
+ *
  * `cuts`: a displacement cut to a part of the element (its primitive subregion), merged with the rest, is drawn right.
  * WebKit leaves the lower rows of such a pass transparent once a node after it reads them (the gate's fringe at 2×, cut
  * into a top and a bottom tile: the bottom third without red), so there a pass is never cut (reads.ts, exactMap).
@@ -107,6 +114,7 @@ export interface Engine {
     nudge: number;
     oddBlur: boolean;
     outsets: boolean;
+    kernelFirst: boolean;
     cuts: boolean;
 }
 export declare function engine(): Engine;

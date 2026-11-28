@@ -603,6 +603,12 @@ export class Lens {
       const unit: Record<string, number> = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
       first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), ...unit, ...rounded('bias'), edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
       src = 'smooth';
+    } else if (mirrored && engine().kernelFirst) {
+      // Nothing smooths or frosts the backdrop, so the bend would read the copy of the page itself. Safari 26 draws
+      // that copy 4 px down the page (dom.ts, engine: `kernelFirst`): a kernel of one tap, which changes no pixel,
+      // gives the bend a result to read instead, as the smoothing and the frost do.
+      first.append(svgEl('feConvolveMatrix', { in: src, order: 1, kernelMatrix: '1', divisor: 1, edgeMode: 'none', result: 'smooth' }));
+      src = 'smooth';
     }
     if (o.distortion > 0) {
       // each sample moved by up to ±2 × distortion px at random, as liquidglass's hash does: noise fine enough to

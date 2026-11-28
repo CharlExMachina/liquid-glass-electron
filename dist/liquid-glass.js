@@ -407,7 +407,7 @@ function engine() {
   const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
   const webkit = !isChromium && /AppleWebKit\//.test(ua);
   const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
-  return detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, outsets: webkit, cuts: !webkit };
+  return detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, outsets: webkit, kernelFirst: webkit, cuts: !webkit };
 }
 function chromium() {
   if (typeof navigator === "undefined") return false;
@@ -2226,6 +2226,9 @@ var Lens = class {
     } else if (o.smooth) {
       const unit2 = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
       first.append(svgEl("feConvolveMatrix", { in: src, ...smoothKernel(pointSmoothing()), ...unit2, ...rounded("bias"), edgeMode: "none", preserveAlpha: "true", result: "smooth" }));
+      src = "smooth";
+    } else if (mirrored && engine().kernelFirst) {
+      first.append(svgEl("feConvolveMatrix", { in: src, order: 1, kernelMatrix: "1", divisor: 1, edgeMode: "none", result: "smooth" }));
       src = "smooth";
     }
     if (o.distortion > 0) {
