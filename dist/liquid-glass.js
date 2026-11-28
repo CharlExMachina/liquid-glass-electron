@@ -2555,8 +2555,10 @@ var Lens = class {
   // its pixels and its tables' bytes, which the passes' own maps are worked out from (see bendExactly)
   maps = [];
   colour = null;
-  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed
+  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed;
+  // bending a copy of the page, the luma as a grey of its own (see build)
   capNode = null;
+  luma = null;
   // macOS's blur fill: the wider blur, and its opacity
   fillBlur = null;
   fillAlpha = null;
@@ -2991,7 +2993,7 @@ var Lens = class {
     this.pre?.remove();
     this.main?.remove();
     this.blurNodes = [];
-    this.pre = this.main = this.colour = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+    this.pre = this.main = this.colour = this.luma = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
     this.keyKey = "";
     this.maps = [];
     this.passes = [];
@@ -3054,18 +3056,25 @@ var Lens = class {
       src = "grain";
     }
     const colourInto = (filter, input) => {
-      this.colour = svgEl("feColorMatrix", { in: input, type: "matrix", values: this.matrix().join(" "), result: "coloured" });
+      this.colour = svgEl("feColorMatrix", { in: input, type: "matrix", result: "coloured" });
       filter.append(this.colour);
-      if (!this.capped()) return "coloured";
-      this.capNode = svgEl("feComponentTransfer", { in: "coloured", result: "dimmed" }, svgEl("feFuncA", { type: "table", tableValues: this.capTable() }));
-      filter.append(
-        this.capNode,
-        svgEl("feFlood", { "flood-color": "#000", "flood-opacity": 1, result: "black" }),
-        svgEl("feComposite", { in: "dimmed", in2: "black", operator: "over", result: "capped0" }),
-        // where the backdrop is transparent (a transparent or vibrant window's), the glass stays so
-        svgEl("feComposite", { in: "capped0", in2: "SourceGraphic", operator: "in", result: "capped" })
-      );
-      return "capped";
+      if (this.capped()) {
+        if (mirrored) {
+          this.luma = svgEl("feColorMatrix", { in: input, type: "matrix", result: "luma" });
+          this.capNode = svgEl("feComponentTransfer", { in: "luma", result: "dimmed" }, ...["feFuncR", "feFuncG", "feFuncB"].map((f) => svgEl(f, { type: "table" })));
+          filter.append(this.luma, this.capNode, svgEl("feBlend", { in: "coloured", in2: "dimmed", mode: "multiply", result: "capped0" }));
+        } else {
+          this.capNode = svgEl("feComponentTransfer", { in: "coloured", result: "dimmed" }, svgEl("feFuncA", { type: "table" }));
+          filter.append(
+            this.capNode,
+            svgEl("feFlood", { "flood-color": "#000", "flood-opacity": 1, result: "black" }),
+            svgEl("feComposite", { in: "dimmed", in2: "black", operator: "over", result: "capped0" })
+          );
+        }
+        filter.append(svgEl("feComposite", { in: "capped0", in2: "SourceGraphic", operator: "in", result: "capped" }));
+      }
+      this.applyColour();
+      return this.capped() ? "capped" : "coloured";
     };
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
@@ -3252,11 +3261,14 @@ var Lens = class {
     const o = this.options;
     return o.bevelMode === 4 && o.variant === "regular" && this.host.env().dark;
   }
-  /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
-  capTable() {
+  /**
+   * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+   * current strength.
+   */
+  capTable(luma = false) {
     const cap = 1 + (this.maxLuma() - 1) * this.amount();
     return Array.from({ length: 33 }, (_, k) => {
-      const l = 2 * (k / 32) - 1;
+      const l = luma ? k / 32 : 2 * (k / 32) - 1;
       return +(l <= cap ? 1 : cap / l).toFixed(4);
     }).join(" ");
   }
@@ -3306,7 +3318,7 @@ var Lens = class {
     if (o.bevelMode === 4) {
       if (!this.bends) this.setBackdrop(o.variant === "identity" || this.amount() <= 0 ? "none" : this.cssBackdrop());
       const set = (node, k, v) => node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0;
-      if (+this.frostTo(this.frost() * this.amount()) + set(this.capNode?.firstElementChild, "tableValues", this.capTable()) + set(this.colour, "values", this.matrix().join(" "))) this.changed();
+      if (+this.frostTo(this.frost() * this.amount()) + +this.applyColour()) this.changed();
     }
     clearTimeout(this.settleTimer);
     if (now || !this.mapKey) this.draw();
@@ -3723,9 +3735,33 @@ var Lens = class {
     this.recolour();
   }
   recolour() {
-    this.colour?.setAttribute("values", this.matrix().join(" "));
-    this.capNode?.firstElementChild?.setAttribute("tableValues", this.capTable());
+    this.applyColour();
     this.changed();
+  }
+  /**
+   * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+   * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+   */
+  applyColour() {
+    let changed2 = false;
+    const set = (node, k, v) => {
+      if (node && node.getAttribute(k) !== v) {
+        node.setAttribute(k, v);
+        changed2 = true;
+      }
+    };
+    const m = this.matrix();
+    if (this.luma) {
+      const row = [2 * m[15], 2 * m[16], 2 * m[17], 0, 2 * m[19] - 1].map((v) => +v.toFixed(4));
+      set(this.colour, "values", [...m.slice(0, 15), 0, 0, 0, 1, 0].join(" "));
+      set(this.luma, "values", [...row, ...row, ...row, 0, 0, 0, 1, 0].join(" "));
+      const table = this.capTable(true);
+      this.capNode?.childNodes.forEach((f) => set(f, "tableValues", table));
+    } else {
+      set(this.colour, "values", m.join(" "));
+      set(this.capNode?.firstElementChild, "tableValues", this.capTable());
+    }
+    return changed2;
   }
   bindPointer() {
     for (const f of this.off) f();

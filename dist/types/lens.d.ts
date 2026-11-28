@@ -37,6 +37,7 @@ export declare class Lens {
     private maps;
     private colour;
     private capNode;
+    private luma;
     private fillBlur;
     private fillAlpha;
     private blurNodes;
@@ -202,7 +203,10 @@ export declare class Lens {
     private maxLuma;
     /** Whether macOS's cap on dark regular glass's brightness applies. */
     private capped;
-    /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
+    /**
+     * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+     * current strength.
+     */
     private capTable;
     /** The frost, σ px: blurAmount's, and for macOS's glass (bevelMode 4) sized by the element as macOS sizes it. */
     private frost;
@@ -261,6 +265,11 @@ export declare class Lens {
     private tweenBulge;
     private setPressed;
     private recolour;
+    /**
+     * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+     * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+     */
+    private applyColour;
     private bindPointer;
     destroy(): void;
 }
