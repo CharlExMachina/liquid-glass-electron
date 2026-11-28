@@ -35,7 +35,10 @@ function surfaceImages(w, h) {
   return [make((u, v) => 255 - (119 * (u + v)) / 2), make((u, v) => ring(Math.hypot(u - 0.5, v - 0.5) * 2))];
 }
 
-/** The glass's shape over the case's clip, white on transparent, at the device's pixels: where the runner measures. */
+/**
+ * The glass's shape over the case's clip, white on transparent (what it holds, black), at the device's pixels: where
+ * the runner measures.
+ */
 function maskOf(el) {
   const dpr = devicePixelRatio, [x, y, w, h] = c.box, [cx, cy, cw, ch] = clipOf(c.box), o = c.options;
   const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(cw * dpr), height: Math.round(ch * dpr) });
@@ -62,6 +65,17 @@ function maskOf(el) {
     }
   } else ctx.roundRect(0, 0, w, h, Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, w / 2, h / 2));
   ctx.fill();
+  if (c.overlay) {
+    // what the glass holds (the overlay's heading, field and button) is page, which each browser draws its own way:
+    // black, 2 px around, so the runner leaves it out (the glass's edge stays its shape's)
+    const heading = document.createRange();
+    heading.selectNodeContents(el.querySelector('h2'));
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.fillStyle = '#000';
+    for (const r of [...heading.getClientRects(), ...[...el.querySelectorAll('input, button')].map((e) => e.getBoundingClientRect())]) {
+      ctx.fillRect(r.x - x - 2, r.y - y - 2, r.width + 4, r.height + 4);
+    }
+  }
   return canvas.toDataURL('image/png');
 }
 

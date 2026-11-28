@@ -67,7 +67,10 @@ const cases = CASES.filter((c) => !only || only.includes(c.name));
 
 // ---------------------------------------------------------------- measuring
 
-/** Per pixel of a case's clip: 0 outside the glass or within 1.5 px of its edge, 1 inside, 2 inside and within 10 px of it. */
+/**
+ * Per pixel of a case's clip: 0 outside the glass, within 1.5 px of its edge, or on what it holds (black in its mask);
+ * 1 inside; 2 inside and within 10 px of the edge.
+ */
 function classes(mask, dpr) {
   const { width: W, height: H, data } = mask, out = new Uint8Array(W * H);
   const alpha = (i, j) => (i < 0 || j < 0 || i >= W || j >= H ? 0 : data[(j * W + i) * 4 + 3]);
@@ -78,7 +81,7 @@ function classes(mask, dpr) {
   const inset = ring(1.5 * dpr), rim = ring(10 * dpr);
   for (let j = 0; j < H; j++) {
     for (let i = 0; i < W; i++) {
-      if (alpha(i, j) < 255 || inset.some(([x, y]) => alpha(i + x, j + y) < 255)) continue;
+      if (alpha(i, j) < 255 || data[(j * W + i) * 4] < 128 || inset.some(([x, y]) => alpha(i + x, j + y) < 255)) continue;
       out[j * W + i] = rim.some(([x, y]) => alpha(i + x, j + y) < 128) ? 2 : 1;
     }
   }
