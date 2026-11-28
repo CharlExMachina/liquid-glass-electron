@@ -55,6 +55,7 @@ export declare class Lens {
     private gl;
     private glMap;
     private glNow;
+    private mirror;
     private glFailed;
     private unwatch;
     private w;
@@ -106,7 +107,10 @@ export declare class Lens {
      */
     setNested(on: boolean): void;
     private nested;
-    /** The glass's own painting on a layer behind its content (see setNested), or on the element again. */
+    /**
+     * The glass's own painting on a layer behind its content (see setNested), or on the element again. A container's
+     * glass (an element of its own already) only moves its light onto a layer, over the copy of the page (mirror.ts).
+     */
     private setLayered;
     /** A group draws (true) or stops drawing (false) this element's glass: its own filter goes off or back on, at once. */
     setBatched(on: boolean): void;
@@ -134,8 +138,8 @@ export declare class Lens {
             pixels: Pixels;
         } | null;
     } | null;
-    /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
-    private bendsWith;
+    /** Whether the glass bends. */
+    private bendsNow;
     /** What, in the options, decides which filter nodes there are. */
     private structureKey;
     /**

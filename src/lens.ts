@@ -20,6 +20,7 @@ import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type Ma
 import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, outlineShadow, tintGains, type Radii } from './optics.ts';
 import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, svgEl, toDataURL } from './dom.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
+import { Mirror } from './mirror.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
 
 // Map pixels per CSS px: about this many pixels in a map (per-frame cost follows its bytes), between 0.08 and 0.5 per
@@ -63,8 +64,11 @@ function smoothKernel(point: boolean): Record<string, string | number> {
 
 let nextId = 0;
 
-/** Whether glass here is drawn by a shader, given a source: where the compositor can't bend, or when asked for. */
-const shaderHere = () => !engine().backdrop || !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
+/**
+ * Whether glass is drawn by a shader, given a source: only when asked for (globalThis.LIQUID_GLASS_WEBGL = true).
+ * Elsewhere the compositor bends it (Chromium), or the glass's filter bends a copy of the page (mirror.ts).
+ */
+const shaderHere = () => !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
 
 // what a page got wrong with a backdropSource, said once per source
 const warned = new WeakSet<Element>(), warnedNames = new Set<string>();
@@ -150,6 +154,9 @@ export class Lens {
   private glMap: GlMap | null = null;
   // the source now (looked up with every refresh: a selector's match may be another element, or one at last)
   private glNow: BackdropSource | null = null;
+  // Where backdrop-filter can't bend and no shader is asked for: the filter, as a CSS filter, over a copy of the page
+  // behind the glass, on a layer under the glass's own (mirror.ts)
+  private mirror: Mirror | null = null;
   // a source that couldn't be read, and what it showed then: not tried again until it shows something else
   private glFailed: { el: BackdropSource; as: string } | null = null;
   private unwatch: (() => void) | null = null;
@@ -228,8 +235,9 @@ export class Lens {
       this.structure = structure;
       this.build();
       // a shader's glass paints on a canvas behind the glass's layer, as glass with glass inside it paints on one
-      this.setLayered(this.nested || !!this.gl);
+      this.setLayered(this.nested || !!this.gl || !!this.mirror);
       if (this.gl && this.gl.canvas.parentElement !== this.el) this.el.prepend(this.gl.canvas);
+      if (this.mirror && this.mirror.clip.parentElement !== this.el) this.el.prepend(this.mirror.clip);
       this.measure();
       this.bindPointer();
       this.changed();
@@ -259,7 +267,12 @@ export class Lens {
 
   private setBackdrop(v: string) {
     this.wanted = v;
-    const css = this.batched ? 'none' : v;
+    let css = this.batched ? 'none' : v;
+    // where the compositor can't bend, the filter goes on the copy of the page behind the glass instead
+    if (this.mirror) {
+      this.mirror.setFilter(css);
+      css = 'none';
+    }
     if (this.paint.style.getPropertyValue('backdrop-filter') !== css) this.paint.style.setProperty('backdrop-filter', css);
   }
 
@@ -282,15 +295,32 @@ export class Lens {
    */
   setNested(on: boolean) {
     this.nested = on;
-    this.setLayered(on || !!this.gl);
+    this.setLayered(on || !!this.gl || !!this.mirror);
   }
 
   private nested = false;
 
-  /** The glass's own painting on a layer behind its content (see setNested), or on the element again. */
+  /**
+   * The glass's own painting on a layer behind its content (see setNested), or on the element again. A container's
+   * glass (an element of its own already) only moves its light onto a layer, over the copy of the page (mirror.ts).
+   */
   private setLayered(on: boolean) {
-    if (on === !!this.layer || this.shape) return;
-    const el = this.el, own = ['position', 'z-index', 'border-image', ...BACKGROUND];
+    if (on === !!this.layer) return;
+    const el = this.el;
+    if (this.shape) {
+      if (on) {
+        this.layer = document.createElement('div');
+        this.layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;margin:0;padding:0;';
+        el.append(this.layer);
+        el.style.removeProperty('background-image');
+      } else {
+        this.layer!.remove();
+        this.layer = null;
+      }
+      this.applyLight();
+      return;
+    }
+    const own = ['position', 'z-index', 'border-image', ...BACKGROUND];
     if (on) {
       const cs = getComputedStyle(el);
       for (const p of own) this.layerSaved[p] = el.style.getPropertyValue(p);
@@ -349,7 +379,7 @@ export class Lens {
    */
   batchSource(): { filters: SVGFilterElement[]; images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; shifts: SVGFEOffsetElement[]; side: number; margin: number; right: number; grid: MapGrid; mapMargin: number; key: { image: SVGFEImageElement; pixels: Pixels } | null } | null {
     const o = this.options;
-    if (!this.bends || this.gl || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
+    if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
     if (this.keyed() && (!this.key || !this.keyPixels)) return null;
     const map = this.maps[0];
     if (!map.images[0].getAttribute('href') || !map.rimPx || !this.mapGrid) return null;
@@ -365,17 +395,17 @@ export class Lens {
     };
   }
 
-  /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
-  private bendsWith(gl: boolean) {
+  /** Whether the glass bends. */
+  private bendsNow() {
     const o = this.options;
-    return !blurOnly() && (engine().backdrop || gl) && o.refraction > 0 && o.variant !== 'identity';
+    return !blurOnly() && o.refraction > 0 && o.variant !== 'identity';
   }
 
   /** What, in the options, decides which filter nodes there are. */
   private structureKey() {
     const o = this.options;
     const gl = !!this.glNow;
-    return [this.bendsWith(gl), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
+    return [this.bendsNow(), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
   }
 
   /**
@@ -567,12 +597,19 @@ export class Lens {
     this.reach = 0;
     this.mapKey = '';
     const source = this.glNow;
-    this.bends = this.bendsWith(!!source);
+    this.bends = this.bendsNow();
     if (!source || !this.bends) {
       this.gl?.destroy();
       this.gl = null;
       this.glMap = null;
     }
+    // where the compositor can't bend (dom.ts: engine), the filter bends a copy of the page (mirror.ts)
+    const mirrored = this.bends && !source && !engine().backdrop;
+    if (!mirrored && this.mirror) {
+      this.mirror.destroy();
+      this.mirror = null;
+    }
+    if (mirrored) this.mirror ??= new Mirror(this.el);
     const sigma = this.frost();
 
     if (!this.bends) {
@@ -910,6 +947,7 @@ export class Lens {
   /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
   private place() {
     const { w, h } = this, m = this.margin;
+    this.mirror?.setSize(w, h);
     for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
     if (this.surface) for (const image of this.surface.images) setAttrs(image, { x: 0, y: 0, width: w, height: h });
     if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
@@ -1139,7 +1177,7 @@ export class Lens {
     const image = (url: string, empty: string) => (s >= 1 ? `url(${url})` : `-webkit-cross-fade(url(${empty}), url(${url}), ${+(s * 100).toFixed(2)}%)`);
     if (light?.field) {
       const b = light.box!, at = `${b.x}px ${b.y}px`, size = `${b.w}px ${b.h}px`;
-      for (const [el, url] of [[this.el, light.url], [this.shape!.shadowEl, light.shadow!]] as const) {
+      for (const [el, url] of [[this.paint, light.url], [this.shape!.shadowEl, light.shadow!]] as const) {
         Object.assign(el.style, { backgroundImage: image(url, light.empty), backgroundPosition: at, backgroundSize: size, backgroundRepeat: 'no-repeat' });
       }
       Object.assign(this.el.style, { maskImage: `url(${light.mask})`, maskPosition: at, maskSize: size, maskRepeat: 'no-repeat' });
@@ -1358,6 +1396,8 @@ export class Lens {
     this.unwatch = null;
     this.gl?.destroy();
     this.gl = null;
+    this.mirror?.destroy();
+    this.mirror = null;
     this.setNested(false);
     clearTimeout(this.settleTimer);
     cancelAnimationFrame(this.tween);

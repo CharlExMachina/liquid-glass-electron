@@ -859,10 +859,10 @@ var LiquidGlass = (() => {
       const eps = 1e-6 * (prof[peak] + 1);
       for (let i = 1; i <= peak; i++) prof[i] = Math.max(prof[i], prof[i - 1] + eps);
       for (let i = peak + 1; i <= iEdge; i++) prof[i] = Math.min(prof[i], prof[i - 1] - eps);
-      const start = Math.max(prof[0], 1e-6), W0 = start > 0.25 ? 0.12 : 0;
+      const start2 = Math.max(prof[0], 1e-6), W0 = start2 > 0.25 ? 0.12 : 0;
       const toW = (i) => W0 + i / K * (1 - W0);
       const forward = (w) => {
-        if (w <= W0) return W0 ? w / W0 * start : 0;
+        if (w <= W0) return W0 ? w / W0 * start2 : 0;
         const t = (w - W0) / (1 - W0) * K, i = Math.min(Math.floor(t), K - 1);
         return prof[i] + (prof[i + 1] - prof[i]) * (t - i);
       };
@@ -876,7 +876,7 @@ var LiquidGlass = (() => {
         return toW(lo + (t - prof[lo]) / (prof[hi] - prof[lo]));
       };
       const inverse = (t, d) => {
-        const rising = W0 && t <= start ? t / start * W0 : t >= prof[peak] ? toW(peak) : search(t, 0, peak);
+        const rising = W0 && t <= start2 ? t / start2 * W0 : t >= prof[peak] ? toW(peak) : search(t, 0, peak);
         const own = (zR - d) / (zR + margin) * K;
         if (own <= peak || peak >= iEdge || t >= prof[peak] || t < prof[iEdge]) return rising;
         const falling = search(t, peak, iEdge);
@@ -1048,12 +1048,12 @@ var LiquidGlass = (() => {
   var frame = 0;
   var timer = 0;
   var quiet = 0;
-  function watch(look2) {
-    looks.add(look2);
+  function watch(look3) {
+    looks.add(look3);
     if (looks.size === 1) listen(true);
     wake();
     return () => {
-      if (looks.delete(look2) && !looks.size) listen(false);
+      if (looks.delete(look3) && !looks.size) listen(false);
     };
   }
   function wake() {
@@ -1067,7 +1067,7 @@ var LiquidGlass = (() => {
     frame = 0;
     if (!looks.size) return;
     let saw = false;
-    for (const look2 of [...looks]) saw = look2() || saw;
+    for (const look3 of [...looks]) saw = look3() || saw;
     quiet = saw ? 0 : quiet + 1;
     if (quiet < QUIET) frame = requestAnimationFrame(tick);
     else timer = window.setTimeout(() => {
@@ -1736,11 +1736,11 @@ void main() {
   var SOURCE_ATTRIBUTES = ["src", "srcset", "crossorigin", "id", "class"];
   var mutations = null;
   var unwatch = null;
-  function watchSources(look2) {
-    watchers.add(look2);
+  function watchSources(look3) {
+    watchers.add(look3);
     listen2(true);
     return () => {
-      watchers.delete(look2);
+      watchers.delete(look3);
       if (!glasses.size && !watchers.size) listen2(false);
     };
   }
@@ -1900,6 +1900,499 @@ void main() {
     }
   };
 
+  // src/mirror.ts
+  var mirrors = /* @__PURE__ */ new Set();
+  var observer = null;
+  var unwatch2 = null;
+  var scrolled = /* @__PURE__ */ new Set();
+  var isGlass = (el) => el.hasAttribute("data-liquid-glass") || el.hasAttribute("data-glass-container") || el.hasAttribute("data-liquid-glass-defs");
+  var FRAMES = /* @__PURE__ */ new Set(["iframe", "frame", "object", "embed", "portal", "fencedframe"]);
+  var BLOCKED = {
+    iframe: ["src", "srcdoc", "name"],
+    frame: ["src", "name"],
+    object: ["data", "name"],
+    embed: ["src"],
+    portal: ["src"],
+    fencedframe: ["src", "config"],
+    audio: ["src", "autoplay"],
+    video: ["src", "autoplay", "poster"],
+    source: ["src", "srcset"],
+    img: ["loading"]
+  };
+  var BACKGROUND = ["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip", "background-attachment"];
+  function kept(el, name) {
+    if (name.startsWith("on") || name === "autofocus" || name === "data-liquid-glass" || name.startsWith("data-lg-")) return false;
+    return !BLOCKED[el.localName]?.includes(name);
+  }
+  function unscroll(el, copy) {
+    const cs = getComputedStyle(el), scrolls = (v) => v === "auto" || v === "scroll";
+    if (!scrolls(cs.overflowX) && !scrolls(cs.overflowY)) return;
+    if (scrolls(cs.overflowX)) copy.style.setProperty("overflow-x", "hidden", "important");
+    if (scrolls(cs.overflowY)) copy.style.setProperty("overflow-y", "hidden", "important");
+    const bars = el.offsetWidth - el.clientWidth - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0);
+    if (bars > 0) copy.style.setProperty("scrollbar-gutter", "stable", "important");
+  }
+  var declared = /* @__PURE__ */ new WeakMap();
+  function customNames() {
+    const all = /* @__PURE__ */ new Set();
+    const walk = (rules, into) => {
+      for (const r of rules) {
+        const style = r.style;
+        if (style) {
+          for (let i = 0; i < style.length; i++) if (style[i].startsWith("--")) into.add(style[i]);
+        }
+        if (r.cssRules) walk(r.cssRules, into);
+      }
+    };
+    for (const sheet2 of [...document.styleSheets, ...document.adoptedStyleSheets]) {
+      try {
+        const hit = declared.get(sheet2);
+        let names = hit?.names;
+        if (!hit || hit.rules !== sheet2.cssRules.length) {
+          names = /* @__PURE__ */ new Set();
+          walk(sheet2.cssRules, names);
+          declared.set(sheet2, { rules: sheet2.cssRules.length, names });
+        }
+        for (const n of names) all.add(n);
+      } catch {
+      }
+    }
+    return all;
+  }
+  function sheetText(sheet2) {
+    let rules;
+    try {
+      rules = sheet2.cssRules;
+    } catch {
+      return null;
+    }
+    const base = sheet2.href;
+    return Array.from(rules, (r) => {
+      const imported = r;
+      if (!imported.styleSheet) return rooted(base ? absolute(r.cssText, base) : r.cssText);
+      const inner = sheetText(imported.styleSheet) ?? "";
+      const media2 = imported.media?.mediaText;
+      return media2 ? `@media ${media2} {
+${inner}
+}` : inner;
+    }).join("\n");
+  }
+  var rooted = (css) => css.replace(/:root\b/g, ":is(html,:root)");
+  var absolute = (css, base) => css.replace(/url\((["']?)([^"')]+)\1\)/g, (all, q, url) => {
+    try {
+      return /^(data|blob|https?):|^#/.test(url) ? all : `url(${q}${new URL(url, base).href}${q})`;
+    } catch {
+      return all;
+    }
+  });
+  function touchesSheets(r) {
+    const sheet2 = (n) => n.nodeName === "STYLE" || n.nodeName === "LINK" && /stylesheet/i.test(n.getAttribute("rel") ?? "");
+    if (r.type === "childList") return [...r.addedNodes, ...r.removedNodes].some(sheet2);
+    return sheet2(r.type === "characterData" ? r.target.parentNode ?? r.target : r.target);
+  }
+  var Mirror = class {
+    /** In the glass, under its layer (Lens.setLayered): the glass's rounded box, which clips what the filter draws. */
+    clip;
+    glass;
+    // the filtered element: the copy's shadow host, over the glass's border box
+    host;
+    root;
+    // the page's stylesheets (those outside its body), and each's copy
+    sheets;
+    sheetCopies = [];
+    // the viewport, placed (and scaled, as the glass is) so that it lines up with the page; and in it, where the
+    // document's top left is (the initial containing block), scrolled as the page is
+    viewport;
+    icb;
+    // the copies of the root and the body, and of every node in the body that's copied
+    html = null;
+    body = null;
+    copies = /* @__PURE__ */ new WeakMap();
+    // copies that follow the page's element without telling: hollow glass (its size), form controls (what's typed),
+    // canvases and videos (their pixels)
+    hollows = /* @__PURE__ */ new Map();
+    controls = /* @__PURE__ */ new Map();
+    media = /* @__PURE__ */ new Map();
+    // the page's animations counted when last looked at, and each one's twin on the copy
+    animations = -1;
+    twins = /* @__PURE__ */ new WeakMap();
+    placed = "";
+    rootKey = "";
+    filter = "none";
+    stale = true;
+    constructor(glass2) {
+      this.glass = glass2;
+      this.clip = document.createElement("div");
+      this.clip.setAttribute("aria-hidden", "true");
+      this.clip.inert = true;
+      this.clip.dataset.lgLayer = "mirror";
+      this.clip.style.cssText = "position:absolute;z-index:-2;pointer-events:none;margin:0;padding:0;border:0;box-sizing:border-box;border-radius:inherit;overflow:clip;contain:size layout;display:none;";
+      this.host = document.createElement("div");
+      this.host.style.cssText = "position:absolute;left:0;top:0;margin:0;padding:0;border:0;transform:translate(0);";
+      this.clip.append(this.host);
+      this.root = this.host.attachShadow({ mode: "open" });
+      this.sheets = document.createElement("div");
+      this.sheets.hidden = true;
+      this.viewport = document.createElement("div");
+      this.viewport.style.cssText = "all:initial;display:block;position:absolute;transform-origin:0 0;";
+      this.icb = document.createElement("div");
+      this.icb.style.cssText = "all:initial;display:block;position:absolute;";
+      this.viewport.append(this.icb);
+      this.root.append(this.sheets, this.viewport);
+      mirrors.add(this);
+      start();
+    }
+    /** The glass's filter (CSS), or 'none': then nothing is drawn, and nothing done every frame. */
+    setFilter(css) {
+      if (css === this.filter) return;
+      this.filter = css;
+      this.host.style.setProperty("filter", css);
+      this.clip.style.display = css === "none" ? "none" : "";
+      if (css !== "none") wake();
+    }
+    /** The glass's border box: its size, and its borders (the clip is placed in its padding box). */
+    setSize(w, h) {
+      const cs = getComputedStyle(this.glass);
+      Object.assign(this.clip.style, { left: `${-(parseFloat(cs.borderLeftWidth) || 0)}px`, top: `${-(parseFloat(cs.borderTopWidth) || 0)}px`, width: `${w}px`, height: `${h}px` });
+      Object.assign(this.host.style, { width: `${w}px`, height: `${h}px` });
+    }
+    destroy() {
+      mirrors.delete(this);
+      this.clip.remove();
+      if (!mirrors.size) stop();
+    }
+    // ---------------------------------------------------------------- the copy
+    /** The copy made anew: the body cloned, the page's stylesheets, the root's style, scroll positions, animations. */
+    build() {
+      this.stale = false;
+      this.copies = /* @__PURE__ */ new WeakMap();
+      this.hollows.clear();
+      this.controls.clear();
+      this.media.clear();
+      const html = document.documentElement.cloneNode(false);
+      for (const a of [...html.attributes]) if (!kept(html, a.name)) html.removeAttribute(a.name);
+      const body = this.clone(document.body);
+      html.append(body);
+      this.html = html;
+      this.body = body;
+      this.copies.set(document.documentElement, html);
+      this.restyleSheets();
+      this.icb.replaceChildren(html);
+      this.rootKey = "";
+      this.restyleRoot();
+      for (const el of document.body.querySelectorAll("*")) if (el.scrollTop || el.scrollLeft) scrolled.add(el);
+      this.animations = -1;
+    }
+    /** A deep copy of `node`, every node in it remembered as the copy of the page's. */
+    clone(node) {
+      this.adopt(node, node.cloneNode(true));
+      return this.copies.get(node);
+    }
+    /** Walk a node and its fresh copy together: each remembered, and made as the copy should have it. */
+    adopt(from, copy) {
+      this.copies.set(from, copy);
+      if (from.nodeType !== 1) return;
+      const el = from, to = copy;
+      for (const a of [...to.attributes]) if (!kept(el, a.name)) to.removeAttribute(a.name);
+      if (isGlass(el)) {
+        this.hollow(el, to);
+        return;
+      }
+      const tag = el.localName;
+      if (FRAMES.has(tag) || tag === "video" || tag === "audio") {
+        to.replaceChildren();
+        if (tag === "video") this.replaceVideo(el, to);
+        return;
+      }
+      if (tag === "style") to.textContent = rooted(el.textContent ?? "");
+      if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) unscroll(el, to);
+      if (tag === "canvas") this.media.set(el, { copy: to, frame: -1 });
+      if (tag === "input" || tag === "textarea" || tag === "select") this.controls.set(el, to);
+      let f = from.firstChild, c = copy.firstChild;
+      while (f && c) {
+        const nf = f.nextSibling, nc = c.nextSibling;
+        this.adopt(f, c);
+        f = nf;
+        c = nc;
+      }
+      const shadow = el.shadowRoot;
+      if (shadow && !to.shadowRoot) {
+        try {
+          const into = to.attachShadow({ mode: "open" });
+          into.adoptedStyleSheets = shadow.adoptedStyleSheets;
+          for (const n of shadow.childNodes) into.append(this.clone(n));
+        } catch {
+        }
+      }
+    }
+    /** Glass in the copy: its box as the page lays it out, nothing in it drawn. */
+    hollow(el, copy) {
+      copy.replaceChildren();
+      const size = `${el.offsetWidth}x${el.offsetHeight}`;
+      this.hollows.set(el, { copy, size });
+      copy.style.cssText = `${el.style.cssText};visibility:hidden!important;box-sizing:border-box!important;width:${el.offsetWidth}px!important;height:${el.offsetHeight}px!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;flex:none!important;backdrop-filter:none!important;`;
+    }
+    /** A video's copy: a canvas of its size, which its frames are drawn into (a copy of a video would play on its own). */
+    replaceVideo(el, copy) {
+      const canvas2 = document.createElement("canvas");
+      for (const a of copy.attributes) canvas2.setAttribute(a.name, a.value);
+      const cs = getComputedStyle(el);
+      canvas2.style.width = cs.width;
+      canvas2.style.height = cs.height;
+      canvas2.style.objectFit = cs.objectFit;
+      canvas2.style.objectPosition = cs.objectPosition;
+      copy.replaceWith(canvas2);
+      this.copies.set(el, canvas2);
+      this.media.set(el, { copy: canvas2, frame: -1 });
+    }
+    /** The page's stylesheets outside its body (those in it are in the copy), each as a copy: its rules, or its link. */
+    restyleSheets() {
+      const owners = [...document.querySelectorAll('style, link[rel~="stylesheet"]')].filter((n) => !document.body.contains(n));
+      this.sheetCopies = owners.map((owner) => {
+        const from = owner.sheet ?? null;
+        const text = from ? sheetText(from) : null;
+        let copy;
+        if (text !== null) {
+          copy = document.createElement("style");
+          copy.textContent = text;
+          const media2 = owner.getAttribute("media");
+          if (media2) copy.setAttribute("media", media2);
+        } else {
+          copy = owner.cloneNode(true);
+          for (const a of [...copy.attributes]) if (a.name.startsWith("on")) copy.removeAttribute(a.name);
+        }
+        return { from, owner, copy, rules: from && text !== null ? from.cssRules.length : -1 };
+      });
+      this.sheets.replaceChildren(...this.sheetCopies.map((s) => s.copy));
+      this.root.adoptedStyleSheets = [...document.adoptedStyleSheets];
+    }
+    /**
+     * What the root and the body are in the page that their copies aren't by the page's rules alone: the custom
+     * properties set on the root (a rule of another origin's sheet can't be copied, and the copy would inherit the
+     * glass's), the canvas (the viewport's background: the root's, or the body's when the root has none, which the
+     * body then doesn't paint), and what overflows them (the viewport's).
+     */
+    restyleRoot() {
+      const html = this.html, body = this.body;
+      const rcs = getComputedStyle(document.documentElement), bcs = getComputedStyle(document.body);
+      const fromBody = rcs.backgroundColor === "rgba(0, 0, 0, 0)" && rcs.backgroundImage === "none";
+      const canvas2 = fromBody ? bcs : rcs;
+      let root = "overflow:visible;";
+      for (const n of customNames()) {
+        const v = rcs.getPropertyValue(n);
+        if (v) root += `${n}:${v};`;
+      }
+      for (const p of BACKGROUND) root += `${p}:${canvas2.getPropertyValue(p)};`;
+      root = `${document.documentElement.style.cssText};${root}`;
+      const own = `${document.body.style.cssText};${fromBody ? "background:none;" : ""}${rcs.overflow === "visible" ? "overflow:visible;" : ""}`;
+      const key = `${root}|${own}|${rcs.colorScheme}`;
+      if (key === this.rootKey) return;
+      this.rootKey = key;
+      html.style.cssText = root;
+      body.style.cssText = own;
+      this.viewport.style.backgroundColor = canvas2.backgroundColor === "rgba(0, 0, 0, 0)" ? "Canvas" : canvas2.backgroundColor;
+      this.viewport.style.colorScheme = rcs.colorScheme;
+    }
+    /** Changes to the document, made to the copy. */
+    patch(records) {
+      if (this.stale || !this.html) return;
+      const parents = /* @__PURE__ */ new Set(), added = /* @__PURE__ */ new Set();
+      let restyle = false, sheets = false;
+      for (const r of records) {
+        const t = r.target;
+        const copy = t === document.documentElement && r.type === "childList" ? null : this.copies.get(t);
+        if (!copy) {
+          if (!document.body.contains(t)) sheets ||= touchesSheets(r);
+          if (r.type === "childList" && t === document.documentElement && [...r.addedNodes].includes(document.body)) this.stale = true;
+          continue;
+        }
+        if (r.type === "childList") {
+          r.addedNodes.forEach((n) => added.add(n));
+          if (!this.hollows.has(t)) parents.add(t);
+          continue;
+        }
+        if (r.type === "characterData") {
+          copy.data = t.data;
+          continue;
+        }
+        const el = t, name = r.attributeName;
+        if (name === "data-liquid-glass") {
+          if (el.parentNode) {
+            parents.add(el.parentNode);
+            added.add(el);
+          }
+          continue;
+        }
+        if (this.hollows.has(el)) {
+          if (name !== "style") this.copyAttribute(el, copy, name);
+          continue;
+        }
+        this.copyAttribute(el, copy, name);
+        if (t === document.documentElement || t === document.body) restyle = true;
+      }
+      if (this.stale) return;
+      for (const p of parents) this.children(p, added);
+      if (sheets) this.restyleSheets();
+      if (restyle || sheets) this.restyleRoot();
+    }
+    copyAttribute(el, copy, name) {
+      if (!kept(el, name)) return;
+      const v = el.getAttribute(name);
+      if (v === null) copy.removeAttribute(name);
+      else if (copy.getAttribute(name) !== v) copy.setAttribute(name, v);
+      if (name === "style" && (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)) unscroll(el, copy);
+    }
+    /**
+     * A node's children in the copy as the page has them now: the copies of those added made afresh (what happened to
+     * them while they were out of the document wasn't seen), the rest kept where they are.
+     */
+    children(parent, added) {
+      const into = this.copies.get(parent);
+      if (!into || !into.isConnected) return;
+      const want = [...parent.childNodes].map((n) => {
+        const had = this.copies.get(n);
+        return !had || added.has(n) || had.parentNode !== into ? this.clone(n) : had;
+      });
+      const keep = new Set(want);
+      for (const c of [...into.childNodes]) if (!keep.has(c)) c.remove();
+      let at = into.firstChild;
+      for (const n of want) {
+        if (n === at) at = at.nextSibling;
+        else into.insertBefore(n, at);
+      }
+    }
+    // ---------------------------------------------------------------- every frame
+    /** Where the copy goes, as the page has the glass now. True if it moved. */
+    place() {
+      if (this.filter === "none") return false;
+      if (this.stale) this.build();
+      const r = this.glass.getBoundingClientRect(), doc = document.documentElement;
+      const kx = this.glass.offsetWidth ? r.width / this.glass.offsetWidth : 1, ky = this.glass.offsetHeight ? r.height / this.glass.offsetHeight : 1;
+      const key = [r.left, r.top, kx, ky, scrollX, scrollY, doc.clientWidth, doc.clientHeight].join();
+      if (key === this.placed) return false;
+      const resized = this.placed.split(",").slice(6).join() !== key.split(",").slice(6).join();
+      this.placed = key;
+      Object.assign(this.viewport.style, {
+        left: `${-r.left / kx}px`,
+        top: `${-r.top / ky}px`,
+        width: `${doc.clientWidth}px`,
+        height: `${doc.clientHeight}px`,
+        transform: kx === 1 && ky === 1 ? "" : `scale(${1 / kx}, ${1 / ky})`
+      });
+      Object.assign(this.icb.style, { left: `${-scrollX}px`, top: `${-scrollY}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px` });
+      if (resized) this.restyleRoot();
+      return true;
+    }
+    /**
+     * What changes in the page without telling the document, copied if it has: hollow glass's size, what's typed, scroll
+     * positions, canvases' and videos' pixels, script animations, rules a script inserted. True if a video is playing.
+     */
+    follow() {
+      if (this.filter === "none" || !this.html) return false;
+      let playing = false;
+      for (const [el, h] of this.hollows) {
+        const size = `${el.offsetWidth}x${el.offsetHeight}`;
+        if (size !== h.size) this.hollow(el, h.copy);
+      }
+      for (const [el, copy] of this.controls) {
+        if (el instanceof HTMLSelectElement) {
+          if (copy.selectedIndex !== el.selectedIndex) copy.selectedIndex = el.selectedIndex;
+        } else {
+          if (copy.value !== el.value) copy.value = el.value;
+          if (el instanceof HTMLInputElement && copy.checked !== el.checked) copy.checked = el.checked;
+        }
+      }
+      for (const el of scrolled) {
+        const copy = this.copies.get(el);
+        if (!copy) continue;
+        if (copy.scrollTop !== el.scrollTop) copy.scrollTop = el.scrollTop;
+        if (copy.scrollLeft !== el.scrollLeft) copy.scrollLeft = el.scrollLeft;
+      }
+      for (const [el, m] of this.media) {
+        if (el instanceof HTMLVideoElement) {
+          if (el.readyState < 2) continue;
+          playing ||= !el.paused;
+          const frame2 = el.currentTime;
+          if (frame2 === m.frame) continue;
+          m.frame = frame2;
+          if (m.copy.width !== el.videoWidth) m.copy.width = el.videoWidth;
+          if (m.copy.height !== el.videoHeight) m.copy.height = el.videoHeight;
+        } else if (m.copy.width !== el.width || m.copy.height !== el.height) {
+          m.copy.width = el.width;
+          m.copy.height = el.height;
+        }
+        const ctx = m.copy.getContext("2d");
+        if (!ctx || !m.copy.width || !m.copy.height) continue;
+        ctx.clearRect(0, 0, m.copy.width, m.copy.height);
+        try {
+          ctx.drawImage(el, 0, 0, m.copy.width, m.copy.height);
+        } catch {
+        }
+      }
+      for (const s of this.sheetCopies) {
+        if (s.from && s.rules >= 0 && s.from.cssRules.length !== s.rules) {
+          s.rules = s.from.cssRules.length;
+          s.copy.textContent = sheetText(s.from);
+        }
+      }
+      if (this.root.adoptedStyleSheets.length !== document.adoptedStyleSheets.length) this.root.adoptedStyleSheets = [...document.adoptedStyleSheets];
+      this.syncAnimations();
+      return playing;
+    }
+    /**
+     * The copy's animations at the page's: its CSS animations at the same time, and the page's script animations (which
+     * aren't in the document to copy) made again on it. Only when the page's animations change.
+     */
+    syncAnimations() {
+      const all = document.getAnimations();
+      if (all.length === this.animations) return;
+      this.animations = all.length;
+      for (const a of all) {
+        const effect = a.effect, target = effect?.target;
+        const copy = target && this.copies.get(target);
+        if (!copy || !effect || a.playState === "finished" || this.twins.get(a)?.effect?.target === copy) continue;
+        let twin;
+        if ("animationName" in a) twin = copy.getAnimations().find((b) => "animationName" in b && b.animationName === a.animationName);
+        else if (!("transitionProperty" in a)) {
+          twin = copy.animate(effect.getKeyframes(), { ...effect.getTiming(), pseudoElement: effect.pseudoElement ?? void 0 });
+          twin.playbackRate = a.playbackRate;
+        }
+        if (!twin) continue;
+        twin.currentTime = a.currentTime;
+        if (a.playState === "paused") twin.pause();
+        this.twins.set(a, twin);
+      }
+    }
+  };
+  function start() {
+    if (observer) return;
+    observer = new MutationObserver((records) => {
+      for (const m of mirrors) m.patch(records);
+      wake();
+    });
+    observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    unwatch2 = watch(look2);
+  }
+  function stop() {
+    observer?.disconnect();
+    observer = null;
+    document.removeEventListener("scroll", onScroll, { capture: true });
+    unwatch2?.();
+    unwatch2 = null;
+    scrolled = /* @__PURE__ */ new Set();
+  }
+  function onScroll(e) {
+    if (e.target instanceof Element) scrolled.add(e.target);
+  }
+  function look2() {
+    if (document.hidden) return false;
+    let saw = false;
+    for (const m of mirrors) saw = m.place() || saw;
+    for (const m of mirrors) saw = m.follow() || saw;
+    return saw;
+  }
+
   // src/lens.ts
   var MAP_PIXELS = 4096;
   var FINE_MAP_PIXELS = 65536;
@@ -1909,7 +2402,7 @@ void main() {
   var MAC_FILL_OPACITY = 0.675;
   var fillAlpha = (s) => `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 ${+(MAC_FILL_OPACITY * s).toFixed(4)} 0`;
   var SETTLE = 120;
-  var BACKGROUND = ["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip"];
+  var BACKGROUND2 = ["background-color", "background-image", "background-position", "background-size", "background-repeat", "background-origin", "background-clip"];
   var KEEP = ["1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0", "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0", "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0"];
   var downScale = (k) => {
     const q = +k.toFixed(5), o = +(0.5 * (1 - q)).toFixed(5);
@@ -1922,7 +2415,7 @@ void main() {
     return { order: 4, targetX: 2, targetY: 2, kernelMatrix: k.flatMap((a) => k.map((b) => a * b)).join(" "), divisor: 64 };
   }
   var nextId = 0;
-  var shaderHere = () => !engine().backdrop || !!globalThis.LIQUID_GLASS_WEBGL;
+  var shaderHere = () => !!globalThis.LIQUID_GLASS_WEBGL;
   var warned = /* @__PURE__ */ new WeakSet();
   var warnedNames = /* @__PURE__ */ new Set();
   function warnOnce(about, ...message) {
@@ -1982,6 +2475,9 @@ void main() {
     glMap = null;
     // the source now (looked up with every refresh: a selector's match may be another element, or one at last)
     glNow = null;
+    // Where backdrop-filter can't bend and no shader is asked for: the filter, as a CSS filter, over a copy of the page
+    // behind the glass, on a layer under the glass's own (mirror.ts)
+    mirror = null;
     // a source that couldn't be read, and what it showed then: not tried again until it shows something else
     glFailed = null;
     unwatch = null;
@@ -2016,16 +2512,16 @@ void main() {
       this.shape = shape;
       el.dataset.liquidGlass = this.id;
       for (const p of ["backdrop-filter", "border-image", "border-style", "border-width", "border-radius", "scale", "translate", "transition"]) this.saved[p] = el.style.getPropertyValue(p);
-      const start = (e) => {
+      const start2 = (e) => {
         if (e.target !== el) return;
         if (e instanceof TransitionEvent && !e.propertyName.startsWith("--glass")) return;
         this.follow();
       };
-      el.addEventListener("transitionrun", start);
-      el.addEventListener("animationstart", start);
+      el.addEventListener("transitionrun", start2);
+      el.addEventListener("animationstart", start2);
       this.unlisten = () => {
-        el.removeEventListener("transitionrun", start);
-        el.removeEventListener("animationstart", start);
+        el.removeEventListener("transitionrun", start2);
+        el.removeEventListener("animationstart", start2);
       };
       this.refresh();
     }
@@ -2053,8 +2549,9 @@ void main() {
       if (!prev || structure !== this.structure) {
         this.structure = structure;
         this.build();
-        this.setLayered(this.nested || !!this.gl);
+        this.setLayered(this.nested || !!this.gl || !!this.mirror);
         if (this.gl && this.gl.canvas.parentElement !== this.el) this.el.prepend(this.gl.canvas);
+        if (this.mirror && this.mirror.clip.parentElement !== this.el) this.el.prepend(this.mirror.clip);
         this.measure();
         this.bindPointer();
         this.changed();
@@ -2080,7 +2577,11 @@ void main() {
     }
     setBackdrop(v) {
       this.wanted = v;
-      const css = this.batched ? "none" : v;
+      let css = this.batched ? "none" : v;
+      if (this.mirror) {
+        this.mirror.setFilter(css);
+        css = "none";
+      }
       if (this.paint.style.getPropertyValue("backdrop-filter") !== css) this.paint.style.setProperty("backdrop-filter", css);
     }
     // ---------------------------------------------------------------- glass inside glass
@@ -2100,13 +2601,30 @@ void main() {
      */
     setNested(on) {
       this.nested = on;
-      this.setLayered(on || !!this.gl);
+      this.setLayered(on || !!this.gl || !!this.mirror);
     }
     nested = false;
-    /** The glass's own painting on a layer behind its content (see setNested), or on the element again. */
+    /**
+     * The glass's own painting on a layer behind its content (see setNested), or on the element again. A container's
+     * glass (an element of its own already) only moves its light onto a layer, over the copy of the page (mirror.ts).
+     */
     setLayered(on) {
-      if (on === !!this.layer || this.shape) return;
-      const el = this.el, own = ["position", "z-index", "border-image", ...BACKGROUND];
+      if (on === !!this.layer) return;
+      const el = this.el;
+      if (this.shape) {
+        if (on) {
+          this.layer = document.createElement("div");
+          this.layer.style.cssText = "position:absolute;inset:0;pointer-events:none;margin:0;padding:0;";
+          el.append(this.layer);
+          el.style.removeProperty("background-image");
+        } else {
+          this.layer.remove();
+          this.layer = null;
+        }
+        this.applyLight();
+        return;
+      }
+      const own = ["position", "z-index", "border-image", ...BACKGROUND2];
       if (on) {
         const cs = getComputedStyle(el);
         for (const p of own) this.layerSaved[p] = el.style.getPropertyValue(p);
@@ -2116,7 +2634,7 @@ void main() {
         layer.style.cssText = "position:absolute;z-index:-1;pointer-events:none;margin:0;padding:0;box-sizing:border-box;border-radius:inherit;box-shadow:var(--lg-shadow, none);";
         layer.style.inset = ["Top", "Right", "Bottom", "Left"].map((s) => `${-(parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`)) || 0)}px`).join(" ");
         if (cs.backgroundColor !== "rgba(0, 0, 0, 0)" || cs.backgroundImage !== "none" && !el.hasAttribute("data-lg-interactive")) {
-          for (const p of BACKGROUND) layer.style.setProperty(p, cs.getPropertyValue(p));
+          for (const p of BACKGROUND2) layer.style.setProperty(p, cs.getPropertyValue(p));
           el.style.setProperty("background-color", "transparent");
           el.style.setProperty("background-image", "none");
         }
@@ -2159,7 +2677,7 @@ void main() {
      */
     batchSource() {
       const o = this.options;
-      if (!this.bends || this.gl || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
+      if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
       if (this.keyed() && (!this.key || !this.keyPixels)) return null;
       const map = this.maps[0];
       if (!map.images[0].getAttribute("href") || !map.rimPx || !this.mapGrid) return null;
@@ -2177,16 +2695,16 @@ void main() {
         mapMargin: this.margin
       };
     }
-    /** Whether the glass bends: where something can bend it (the compositor, or the shader given a source `gl`), and it's asked to. */
-    bendsWith(gl) {
+    /** Whether the glass bends. */
+    bendsNow() {
       const o = this.options;
-      return !blurOnly() && (engine().backdrop || gl) && o.refraction > 0 && o.variant !== "identity";
+      return !blurOnly() && o.refraction > 0 && o.variant !== "identity";
     }
     /** What, in the options, decides which filter nodes there are. */
     structureKey() {
       const o = this.options;
       const gl = !!this.glNow;
-      return [this.bendsWith(gl), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? "point" : "pixel"), o.distortion > 0, o.opacity < 1, o.variant === "identity", o.magnify, this.isFree(), this.capped(), this.filled() ? this.host.env().dark ? "darken" : "lighten" : "", this.keyed()].join();
+      return [this.bendsNow(), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? "point" : "pixel"), o.distortion > 0, o.opacity < 1, o.variant === "identity", o.magnify, this.isFree(), this.capped(), this.filled() ? this.host.env().dark ? "darken" : "lighten" : "", this.keyed()].join();
     }
     /**
      * The element a shader bends as this glass's backdrop, or null: the compositor bends what's behind (Chromium), no
@@ -2357,12 +2875,18 @@ void main() {
       this.reach = 0;
       this.mapKey = "";
       const source = this.glNow;
-      this.bends = this.bendsWith(!!source);
+      this.bends = this.bendsNow();
       if (!source || !this.bends) {
         this.gl?.destroy();
         this.gl = null;
         this.glMap = null;
       }
+      const mirrored = this.bends && !source && !engine().backdrop;
+      if (!mirrored && this.mirror) {
+        this.mirror.destroy();
+        this.mirror = null;
+      }
+      if (mirrored) this.mirror ??= new Mirror(this.el);
       const sigma = this.frost();
       if (!this.bends) {
         this.filterCss = o.variant === "identity" ? "none" : this.cssBackdrop();
@@ -2636,6 +3160,7 @@ void main() {
     /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
     place() {
       const { w, h } = this, m = this.margin;
+      this.mirror?.setSize(w, h);
       for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
       if (this.surface) for (const image2 of this.surface.images) setAttrs(image2, { x: 0, y: 0, width: w, height: h });
       if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
@@ -2843,7 +3368,7 @@ void main() {
       const image2 = (url, empty) => s >= 1 ? `url(${url})` : `-webkit-cross-fade(url(${empty}), url(${url}), ${+(s * 100).toFixed(2)}%)`;
       if (light?.field) {
         const b = light.box, at = `${b.x}px ${b.y}px`, size = `${b.w}px ${b.h}px`;
-        for (const [el, url] of [[this.el, light.url], [this.shape.shadowEl, light.shadow]]) {
+        for (const [el, url] of [[this.paint, light.url], [this.shape.shadowEl, light.shadow]]) {
           Object.assign(el.style, { backgroundImage: image2(url, light.empty), backgroundPosition: at, backgroundSize: size, backgroundRepeat: "no-repeat" });
         }
         Object.assign(this.el.style, { maskImage: `url(${light.mask})`, maskPosition: at, maskSize: size, maskRepeat: "no-repeat" });
@@ -2985,7 +3510,7 @@ void main() {
         });
       }
       if (o.floating) {
-        let start = null;
+        let start2 = null;
         let last = { x: 0, y: 0, t: 0 }, vx = 0, vy = 0;
         const stretch = (sx, sy) => {
           if (o.elasticity <= 0 || this.host.env().reduceMotion) return;
@@ -2994,7 +3519,7 @@ void main() {
         on(el, "pointerdown", (e) => {
           if (e.button !== 0) return;
           const [tx = 0, ty = 0] = (el.style.translate || "0px 0px").split(" ").map((v) => parseFloat(v) || 0);
-          start = { x: e.clientX, y: e.clientY, tx, ty, id: e.pointerId };
+          start2 = { x: e.clientX, y: e.clientY, tx, ty, id: e.pointerId };
           last = { x: e.clientX, y: e.clientY, t: e.timeStamp };
           vx = vy = 0;
           el.setPointerCapture(e.pointerId);
@@ -3002,8 +3527,8 @@ void main() {
           el.style.setProperty("transition", "none");
         });
         on(el, "pointermove", (e) => {
-          if (!start || e.pointerId !== start.id) return;
-          el.style.translate = `${start.tx + e.clientX - start.x}px ${start.ty + e.clientY - start.y}px`;
+          if (!start2 || e.pointerId !== start2.id) return;
+          el.style.translate = `${start2.tx + e.clientX - start2.x}px ${start2.ty + e.clientY - start2.y}px`;
           const dt = Math.max(e.timeStamp - last.t, 1);
           vx = vx * 0.7 + (e.clientX - last.x) / dt * 0.3;
           vy = vy * 0.7 + (e.clientY - last.y) / dt * 0.3;
@@ -3012,14 +3537,14 @@ void main() {
           stretch((1 + ax) / (1 + ay * 0.5), (1 + ay) / (1 + ax * 0.5));
         });
         const end = (e) => {
-          if (!start || e.pointerId !== start.id) return;
-          start = null;
+          if (!start2 || e.pointerId !== start2.id) return;
+          start2 = null;
           el.toggleAttribute("data-lg-dragging", false);
           if (o.elasticity > 0) {
             el.style.setProperty("transition", "scale 0.45s cubic-bezier(0.3, 1.8, 0.5, 1)");
             el.style.setProperty("scale", this.saved.scale || "1");
             setTimeout(() => {
-              if (!start) el.style.setProperty("transition", this.saved.transition || "");
+              if (!start2) el.style.setProperty("transition", this.saved.transition || "");
             }, 480);
           } else el.style.setProperty("transition", this.saved.transition || "");
           el.dispatchEvent(new CustomEvent("glassmove", { bubbles: true }));
@@ -3033,6 +3558,8 @@ void main() {
       this.unwatch = null;
       this.gl?.destroy();
       this.gl = null;
+      this.mirror?.destroy();
+      this.mirror = null;
       this.setNested(false);
       clearTimeout(this.settleTimer);
       cancelAnimationFrame(this.tween);
@@ -3190,16 +3717,16 @@ void main() {
         if (records.some((r) => r.target !== this.glassLayer && r.target !== this.shadowLayer)) this.update();
       });
       this.tree.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-glass", "data-glass-member"] });
-      const start = (e) => {
+      const start2 = (e) => {
         if (e.target instanceof HTMLElement && this.isMember(e.target)) this.animate(1e4);
       };
       const end = () => {
         if (!this.el.getAnimations({ subtree: true }).some((a) => a.playState === "running")) this.animate(150);
       };
-      for (const t of ["transitionrun", "animationstart"]) el.addEventListener(t, start);
+      for (const t of ["transitionrun", "animationstart"]) el.addEventListener(t, start2);
       for (const t of ["transitionend", "transitioncancel", "animationend", "animationcancel"]) el.addEventListener(t, end);
       this.stopEvents = () => {
-        for (const t of ["transitionrun", "animationstart"]) el.removeEventListener(t, start);
+        for (const t of ["transitionrun", "animationstart"]) el.removeEventListener(t, start2);
         for (const t of ["transitionend", "transitioncancel", "animationend", "animationcancel"]) el.removeEventListener(t, end);
       };
       this.update();
@@ -3486,7 +4013,7 @@ void main() {
       this.parent = parent;
       if (!this.parent) return;
       const lr = this.layer.getBoundingClientRect();
-      const look2 = this.members.map((m) => {
+      const look3 = this.members.map((m) => {
         const source = this.sourceOf(m);
         if (!source) return { m, source, ok: false, fixed: false, z: "", box: null, radii: null };
         if (!m.look || m.look.version !== m.version) {
@@ -3506,10 +4033,10 @@ void main() {
         return { m, source, ...m.look };
       });
       const counts = /* @__PURE__ */ new Map();
-      for (const l of look2) if (l.ok) counts.set(l.source.key, (counts.get(l.source.key) ?? 0) + 1);
+      for (const l of look3) if (l.ok) counts.set(l.source.key, (counts.get(l.source.key) ?? 0) + 1);
       const key = most(counts, this.key);
-      const first = look2.find((l) => l.ok && l.source.key === key);
-      const candidates = look2.filter((l) => l.ok && l.source.key === key && l.fixed === first.fixed && l.z === first.z);
+      const first = look3.find((l) => l.ok && l.source.key === key);
+      const candidates = look3.filter((l) => l.ok && l.source.key === key && l.fixed === first.fixed && l.z === first.z);
       const boxes = [];
       const apart = candidates.filter((l) => {
         const r = l.box;
@@ -3563,7 +4090,7 @@ void main() {
       const members = new Set(this.members.map((m) => m.el));
       const inDomOrder = (a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
       const ordered = [...list].sort((a, b) => inDomOrder(a.m.el, b.m.el));
-      const kept = [];
+      const kept2 = [];
       const between = [];
       let node = [...members].filter((el) => el.parentElement === this.parent).sort(inDomOrder)[0] ?? null;
       for (const l of ordered) {
@@ -3574,9 +4101,9 @@ void main() {
         node = l.m.el.nextElementSibling;
         const e = l.source.src.margin, b = l.box;
         const x = b.x - e, y = b.y - e, w = b.w + 2 * e, h = b.h + 2 * e;
-        if (!between.some((r) => r.x < x + w && x < r.x + r.w && r.y < y + h && y < r.y + r.h)) kept.push(l);
+        if (!between.some((r) => r.x < x + w && x < r.x + r.w && r.y < y + h && y < r.y + r.h)) kept2.push(l);
       }
-      return kept.length > 1 ? kept : [];
+      return kept2.length > 1 ? kept2 : [];
     }
     atlasIds = /* @__PURE__ */ new WeakMap();
     atlasId(a) {
@@ -3887,16 +4414,16 @@ void main() {
     return classes;
   }
   function near(list) {
-    const kept = [...list];
+    const kept2 = [...list];
     for (; ; ) {
-      const x0 = Math.min(...kept.map((l) => l.rect.left)), y0 = Math.min(...kept.map((l) => l.rect.top));
-      const x1 = Math.max(...kept.map((l) => l.rect.right)), y1 = Math.max(...kept.map((l) => l.rect.bottom));
-      if (kept.length < 2 || (x1 - x0) * (y1 - y0) <= MAX_SPREAD * kept.reduce((a, l) => a + l.rect.width * l.rect.height, 0)) return kept;
-      const area = (l) => l.rect.width * l.rect.height, total = kept.reduce((a, l) => a + area(l), 0);
-      const cx = kept.reduce((a, l) => a + (l.rect.left + l.rect.width / 2) * area(l), 0) / total;
-      const cy = kept.reduce((a, l) => a + (l.rect.top + l.rect.height / 2) * area(l), 0) / total;
+      const x0 = Math.min(...kept2.map((l) => l.rect.left)), y0 = Math.min(...kept2.map((l) => l.rect.top));
+      const x1 = Math.max(...kept2.map((l) => l.rect.right)), y1 = Math.max(...kept2.map((l) => l.rect.bottom));
+      if (kept2.length < 2 || (x1 - x0) * (y1 - y0) <= MAX_SPREAD * kept2.reduce((a, l) => a + l.rect.width * l.rect.height, 0)) return kept2;
+      const area = (l) => l.rect.width * l.rect.height, total = kept2.reduce((a, l) => a + area(l), 0);
+      const cx = kept2.reduce((a, l) => a + (l.rect.left + l.rect.width / 2) * area(l), 0) / total;
+      const cy = kept2.reduce((a, l) => a + (l.rect.top + l.rect.height / 2) * area(l), 0) / total;
       const d = (l) => Math.hypot(l.rect.left + l.rect.width / 2 - cx, l.rect.top + l.rect.height / 2 - cy);
-      kept.splice(kept.indexOf(kept.reduce((a, b) => d(b) > d(a) ? b : a)), 1);
+      kept2.splice(kept2.indexOf(kept2.reduce((a, b) => d(b) > d(a) ? b : a)), 1);
     }
   }
   var boxKey = (b) => `${b.x.toFixed(2)},${b.y.toFixed(2)},${b.w.toFixed(2)},${b.h.toFixed(2)}`;
@@ -3957,14 +4484,14 @@ void main() {
     proxy.style.borderRadius = radiiOf(to);
     document.body.append(proxy);
     const g = hooks.glass(proxy, glassOptions);
-    const start = `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
-    proxy.style.transform = start;
+    const start2 = `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
+    proxy.style.transform = start2;
     await g.drawn();
     const fromVisibility = from.style.visibility;
     from.style.visibility = "hidden";
     to.style.visibility = "hidden";
     if (duration > 0) {
-      await proxy.animate([{ transform: start }, { transform: "none" }], { duration, easing: options.easing ?? SPRING, fill: "forwards" }).finished;
+      await proxy.animate([{ transform: start2 }, { transform: "none" }], { duration, easing: options.easing ?? SPRING, fill: "forwards" }).finished;
     }
     const content = [...to.children].filter((c) => c instanceof HTMLElement && !c.dataset.lgLayer);
     for (const c of content) c.style.opacity = "0";
