@@ -20,6 +20,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ANSWER_MS = 60000;
 // how long Safari may be held by another WebDriver session before the run fails
 const PAIRING_MS = 180000;
+// how long a system tool (open, osascript, screencapture) may take: one waiting on a permission prompt never returns
+const TOOL_MS = 30000;
 
 export async function until(what, test, ms = 30000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
@@ -135,7 +137,7 @@ async function chrome({ width, height, dpr }) {
 function windowOf(processes) {
   const jxa = `ObjC.import('CoreGraphics'); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0)))
     .filter((w) => ${JSON.stringify(processes)}.includes(w.kCGWindowOwnerPID) && w.kCGWindowLayer === 0).map((w) => [w.kCGWindowNumber, w.kCGWindowBounds]))`;
-  const windows = JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', jxa], { encoding: 'utf8' }));
+  const windows = JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', jxa], { encoding: 'utf8', timeout: TOOL_MS }));
   return windows.sort((a, b) => b[1].Width * b[1].Height - a[1].Width * a[1].Height)[0];
 }
 
@@ -150,7 +152,11 @@ async function firefox({ width, height }) {
   // In a window, not headless: its pictures come from the window server, since BiDi's captureScreenshot paints the
   // page again without its backdrop filters (Firefox 160), which isn't what Firefox shows. Started by LaunchServices,
   // in the background: Firefox started as a child of this process can't find its profile on a Mac
-  execFileSync('open', ['-g', '-na', bin, '--args', '-profile', dir, '--remote-debugging-port', String(port), '--no-remote']);
+  try {
+    execFileSync('open', ['-g', '-na', bin, '--args', '-profile', dir, '--remote-debugging-port', String(port), '--no-remote'], { stdio: 'pipe', timeout: TOOL_MS });
+  } catch (e) {
+    throw new Error(`LaunchServices couldn't open ${bin}: ${e.code === 'ETIMEDOUT' ? `no answer within ${TOOL_MS / 1000} s (a dialog waiting?)` : e.stderr}`);
+  }
   const bidi = await until('WebDriver BiDi from Firefox', () => connect(`ws://127.0.0.1:${port}/session`).catch(() => null));
   const { capabilities } = await bidi.send('session.new', { capabilities: {} });
   const context = (await bidi.send('browsingContext.getTree')).contexts[0].context;
@@ -173,9 +179,9 @@ async function firefox({ width, height }) {
       if (!found) throw new Error("Firefox's window isn't on screen");
       const [id, bounds] = found;
       try {
-        execFileSync('screencapture', ['-x', '-o', `-l${id}`, shot], { stdio: 'pipe' });
+        execFileSync('screencapture', ['-x', '-o', `-l${id}`, shot], { stdio: 'pipe', timeout: TOOL_MS });
       } catch (e) {
-        throw new Error(`screencapture couldn't take Firefox's window (does this terminal have Screen Recording permission?): ${e.stderr}`);
+        throw new Error(`screencapture couldn't take Firefox's window (does this terminal have Screen Recording permission?): ${e.code === 'ETIMEDOUT' ? `no picture within ${TOOL_MS / 1000} s` : e.stderr}`);
       }
       const img = toSrgb(decodePng(readFileSync(shot))), k = img.width / bounds.Width;
       if (Math.abs(k - d) > 0.01) throw new Error(`Firefox's window was captured at ${k}×, its page drawn at ${d}×`);

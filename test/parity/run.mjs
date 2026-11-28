@@ -31,6 +31,10 @@ import { crop, decodePng, encodePng } from './png.mjs';
 // points of %). See the PR that added this gate for what was measured.
 const TOLERANCE = { mean: 1.0, rim: 2.0, outliers: 0.5 };
 const MEASURES = Object.keys(TOLERANCE);
+// Without glass, a browser further than this from Chrome's (mean) isn't showing the same scene, or its capture is
+// wrong: every comparison over it means nothing, so the case fails. The worst floor measured on a Mac is 11.3
+// (Firefox, over text).
+const FLOOR_LIMIT = 20;
 const REQUIRED = ['chrome', 'safari', 'firefox'];
 // the device pixel ratios Chrome against Chrome runs at (Safari and Firefox are at their display's)
 const DPRS = [1, 2];
@@ -212,11 +216,11 @@ async function inBrowser(name, dpr) {
       if (c.overlay && !selfCheck) result.form = await useForm(session);
       const r = ref.shots[c.name];
       const floor = measure(r.plain, plain, r.cls), got = measure(r.glass, glass, r.cls);
-      const over = MEASURES.filter((k) => got[k] > floor[k] + TOLERANCE[k]);
-      result.rows.push({ case: c.name, floor, got, over });
+      const over = MEASURES.filter((k) => got[k] > floor[k] + TOLERANCE[k]), unlike = floor.mean > FLOOR_LIMIT;
+      result.rows.push({ case: c.name, floor, got, over, unlike });
       writeFileSync(join(OUT, `${name}-${session.dpr}x-${c.name}.png`), encodePng(strip([r.glass, glass, difference(r.glass, glass, r.cls), difference(r.plain, plain, r.cls)])));
-      const verdict = selfCheck ? (over.length ? 'caught' : 'MISSED') : over.length ? 'FAIL  ' : 'ok    ';
-      console.log(`${verdict} ${c.name.padEnd(12)} floor ${fmt(floor).padEnd(24)} glass ${fmt(got)}${over.length && !selfCheck ? `  (${over.join(', ')} over)` : ''}`);
+      const verdict = unlike ? 'FAIL  ' : selfCheck ? (over.length ? 'caught' : 'MISSED') : over.length ? 'FAIL  ' : 'ok    ';
+      console.log(`${verdict} ${c.name.padEnd(12)} floor ${fmt(floor).padEnd(24)} glass ${fmt(got)}${unlike ? `  (the scene without glass is ${floor.mean.toFixed(1)} from Chrome's)` : over.length && !selfCheck ? `  (${over.join(', ')} over)` : ''}`);
     }
     if (result.form) console.log(`${result.form.ok ? 'ok    ' : 'FAIL  '} the overlay's form: typed "${result.form.typed}", ${result.form.clicks} click(s), submitted ${JSON.stringify(result.form.submitted)}`);
   } catch (e) {
@@ -246,8 +250,9 @@ for (const r of results) {
   if (r.error) problems.push(`${r.name}${r.dpr ? ` at ${r.dpr}×` : ''}: ${r.error}`);
   if (r.form && !r.form.ok) problems.push(`${r.name} at ${r.dpr}×: the overlay's form didn't see the typing and the click (${JSON.stringify(r.form)})`);
   for (const row of r.rows) {
-    if (selfCheck && !row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case} drawn wrong passed (missed)`);
-    if (!selfCheck && row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case}: ${row.over.map((k) => `${k} ${row.got[k].toFixed(2)} > floor ${row.floor[k].toFixed(2)} + ${TOLERANCE[k]}`).join(', ')}`);
+    if (row.unlike) problems.push(`${r.name} at ${r.dpr}×: ${row.case}: the scene without glass is ${row.floor.mean.toFixed(1)} from Chrome's (over ${FLOOR_LIMIT}): not the same scene, or a wrong capture`);
+    else if (selfCheck && !row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case} drawn wrong passed (missed)`);
+    else if (!selfCheck && row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case}: ${row.over.map((k) => `${k} ${row.got[k].toFixed(2)} > floor ${row.floor[k].toFixed(2)} + ${TOLERANCE[k]}`).join(', ')}`);
   }
 }
 const ran = ['chrome', ...compared.filter((b) => b !== 'chrome')], skipped = REQUIRED.filter((b) => !run.includes(b));
@@ -270,7 +275,7 @@ for (const r of results) {
   if (r.error) md.push(`Not measured: ${r.error}`, '');
   if (!r.rows.length) continue;
   md.push('| case | floor | glass | |', '|---|---|---|---|');
-  for (const row of r.rows) md.push(`| ${row.case} | ${fmt(row.floor)} | ${fmt(row.got)} | ${selfCheck ? (row.over.length ? 'caught' : '**missed**') : row.over.length ? `**fail** (${row.over.join(', ')})` : 'ok'} |`);
+  for (const row of r.rows) md.push(`| ${row.case} | ${fmt(row.floor)} | ${fmt(row.got)} | ${row.unlike ? '**fail** (the floor)' : selfCheck ? (row.over.length ? 'caught' : '**missed**') : row.over.length ? `**fail** (${row.over.join(', ')})` : 'ok'} |`);
   md.push('');
 }
 if (!selfCheck) {
