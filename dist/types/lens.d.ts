@@ -39,7 +39,7 @@ export declare class Lens {
     private capNode;
     private fillBlur;
     private fillAlpha;
-    private blurNode;
+    private blurNodes;
     private mixNode;
     private surface;
     private key;
@@ -206,6 +206,8 @@ export declare class Lens {
     private capTable;
     /** The frost, σ px: blurAmount's, and for macOS's glass (bevelMode 4) sized by the element as macOS sizes it. */
     private frost;
+    /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+    private frostTo;
     /** The shape changed (a container's members moved): draw it again now. */
     reshape(): void;
     private layout;

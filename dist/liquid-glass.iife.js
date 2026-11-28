@@ -456,7 +456,7 @@ var LiquidGlass = (() => {
     const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
     const webkit = !isChromium && /AppleWebKit\//.test(ua);
     const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
-    return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0 };
+    return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit };
   }
   function chromium() {
     if (typeof navigator === "undefined") return false;
@@ -626,6 +626,12 @@ var LiquidGlass = (() => {
     return 1 - (1 - added) * (1 - fres * 0.2);
   }
   var blurSigma = (blurAmount) => Math.max(blurAmount, 0) * Math.sqrt(3) * 1.75 * 2.5;
+  function oddBlurs(sigma, dpr) {
+    const k = 3 * Math.sqrt(2 * Math.PI) / 4, d = Math.floor(sigma * dpr * k + 0.5);
+    if (d % 2 || d < 4) return [sigma, 0];
+    const odd = (v) => 2 * Math.round((v - 1) / 2) + 1;
+    return [(d - 1) / (k * dpr), odd(Math.sqrt((8 * d + 1) / 3)) / (k * dpr)];
+  }
   function tintGains(strength, rgb = [0.92, 0.95, 1.05]) {
     return rgb.map((c) => 1 + (c - 1) * strength);
   }
@@ -2565,7 +2571,8 @@ ${inner}
     // macOS's blur fill: the wider blur, and its opacity
     fillBlur = null;
     fillAlpha = null;
-    blurNode = null;
+    // the frost: a blur, or in WebKit two (see frostTo)
+    blurNodes = [];
     mixNode = null;
     // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
     surface = null;
@@ -2901,7 +2908,7 @@ ${inner}
         this.setBackdrop(o.variant === "identity" || s <= 0 ? "none" : this.cssBackdrop());
       } else {
         this.recolour();
-        this.blurNode?.setAttribute("stdDeviation", (this.frost() * s).toFixed(2));
+        this.frostTo(this.frost() * s);
         this.fillBlur?.setAttribute("stdDeviation", (MAC_FILL_SIGMA * s).toFixed(2));
         this.fillAlpha?.setAttribute("values", fillAlpha(s));
         this.mixNode?.setAttribute("k2", String(o.opacity));
@@ -2994,7 +3001,8 @@ ${inner}
       const o = this.options;
       this.pre?.remove();
       this.main?.remove();
-      this.pre = this.main = this.colour = this.blurNode = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+      this.blurNodes = [];
+      this.pre = this.main = this.colour = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
       this.keyKey = "";
       this.maps = [];
       this.passes = [];
@@ -3031,8 +3039,9 @@ ${inner}
       const second = stash ? svgEl("filter", { ...region, id: this.id }) : first;
       let src = "SourceGraphic";
       if (o.blurAmount > 0) {
-        this.blurNode = svgEl("feGaussianBlur", { in: src, stdDeviation: (sigma * this.amount()).toFixed(2), edgeMode: "duplicate", result: "smooth" });
-        first.append(this.blurNode);
+        this.blurNodes = (engine().oddBlur ? ["smooth1", "smooth"] : ["smooth"]).map((result, i) => svgEl("feGaussianBlur", { in: i ? "smooth1" : src, edgeMode: "duplicate", result }));
+        first.append(...this.blurNodes);
+        this.frostTo(sigma * this.amount());
         if (this.filled()) {
           this.fillBlur = svgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode: "duplicate", result: "wide0" });
           this.fillAlpha = svgEl("feColorMatrix", { in: "wide0", type: "matrix", values: fillAlpha(this.amount()), result: "wide" });
@@ -3269,6 +3278,19 @@ ${inner}
       const focused = o.variant === "regular" && env.active !== false ? 0.25 + 0.5 * Math.min(Math.max((s - 64) / 96, 0), 1) : 1;
       return sigma * macFrost(s, o.variant === "clear", env.dark) * focused;
     }
+    /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+    frostTo(sigma) {
+      const sigmas = this.blurNodes.length > 1 ? oddBlurs(sigma, devicePixelRatio || 1) : [sigma];
+      let changed2 = false;
+      this.blurNodes.forEach((node, i) => {
+        const v = sigmas[i].toFixed(2);
+        if (node.getAttribute("stdDeviation") !== v) {
+          node.setAttribute("stdDeviation", v);
+          changed2 = true;
+        }
+      });
+      return changed2;
+    }
     // ---------------------------------------------------------------- size, map and light
     /** The shape changed (a container's members moved): draw it again now. */
     reshape() {
@@ -3294,7 +3316,7 @@ ${inner}
       if (o.bevelMode === 4) {
         if (!this.bends) this.setBackdrop(o.variant === "identity" || this.amount() <= 0 ? "none" : this.cssBackdrop());
         const set = (node, k, v) => node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0;
-        if (set(this.blurNode, "stdDeviation", (this.frost() * this.amount()).toFixed(2)) + set(this.capNode?.firstElementChild, "tableValues", this.capTable()) + set(this.colour, "values", this.matrix().join(" "))) this.changed();
+        if (+this.frostTo(this.frost() * this.amount()) + set(this.capNode?.firstElementChild, "tableValues", this.capTable()) + set(this.colour, "values", this.matrix().join(" "))) this.changed();
       }
       clearTimeout(this.settleTimer);
       if (now || !this.mapKey) this.draw();
@@ -3322,7 +3344,7 @@ ${inner}
       if (!engine().stash) {
         const dpr = devicePixelRatio || 1;
         for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
-        const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+        const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
         const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
         setAttrs(this.main, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
         this.mirror?.setSize(w, h, g);

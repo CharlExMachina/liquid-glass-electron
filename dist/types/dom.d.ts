@@ -94,6 +94,10 @@ export declare function installStyles(): void;
  * hair over half a level (its sums carry float error). Firefox truncates its arithmetic too, but holds k4 to 1/128 of
  * the range, which no nudge gets through; its convolutions round.
  *
+ * `oddBlur`: feGaussianBlur's three boxes are all of an odd size. Chromium (Skia) and Firefox blur by boxes of d, d and
+ * d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
+ * device px: to the level as these boxes have it).
+ *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
  */
@@ -102,6 +106,7 @@ export interface Engine {
     stash: boolean;
     read: (v: number) => number;
     nudge: number;
+    oddBlur: boolean;
 }
 export declare function engine(): Engine;
 /** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
