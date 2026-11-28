@@ -140,8 +140,10 @@ export class Lens {
   // its pixels and its tables' bytes, which the passes' own maps are worked out from (see bendExactly)
   private maps: { images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement] | null; cover: SVGFEComponentTransferElement | null; shifts: SVGFEOffsetElement[]; rimPx: number; zero: { x: number; y: number }; source: { pixels: Pixels; across: Uint8Array; down: Uint8Array; cover: Uint8Array | null } | null }[] = [];
   private colour: SVGFEColorMatrixElement | null = null;
-  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed
+  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed;
+  // bending a copy of the page, the luma as a grey of its own (see build)
   private capNode: SVGFEComponentTransferElement | null = null;
+  private luma: SVGFEColorMatrixElement | null = null;
   // macOS's blur fill: the wider blur, and its opacity
   private fillBlur: SVGFEGaussianBlurElement | null = null;
   private fillAlpha: SVGFEColorMatrixElement | null = null;
@@ -620,7 +622,7 @@ export class Lens {
     this.pre?.remove();
     this.main?.remove();
     this.blurNodes = [];
-    this.pre = this.main = this.colour = this.mixNode =this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+    this.pre = this.main = this.colour = this.luma = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
     this.keyKey = '';
     this.maps = [];
     this.passes = [];
@@ -713,19 +715,30 @@ export class Lens {
       src = 'grain';
     }
     const colourInto = (filter: SVGFilterElement, input: string) => {
-      this.colour = svgEl('feColorMatrix', { in: input, type: 'matrix', values: this.matrix().join(' '), result: 'coloured' });
+      this.colour = svgEl('feColorMatrix', { in: input, type: 'matrix', result: 'coloured' });
       filter.append(this.colour);
-      if (!this.capped()) return 'coloured';
-      // macOS keeps dark glass from getting bright, by the luma, keeping the hue: the colour matrix puts 0.5 + luma / 2
-      // in alpha (never so small that the colour, premultiplied by it, loses its precision), a table turns that into
-      // how much to dim, min(1, cap / luma), and laid over black the colour is multiplied by it. Skia folds the matrix
-      // and the table into one colour filter, drawn with the composite.
-      this.capNode = svgEl('feComponentTransfer', { in: 'coloured', result: 'dimmed' }, svgEl('feFuncA', { type: 'table', tableValues: this.capTable() }));
-      filter.append(this.capNode, svgEl('feFlood', { 'flood-color': '#000', 'flood-opacity': 1, result: 'black' }),
-        svgEl('feComposite', { in: 'dimmed', in2: 'black', operator: 'over', result: 'capped0' }),
+      if (this.capped()) {
+        // macOS keeps dark glass from getting bright, by the luma, keeping the hue: the colour matrix puts 0.5 + luma / 2
+        // in alpha (never so small that the colour, premultiplied by it, loses its precision), a table turns that into
+        // how much to dim, min(1, cap / luma), and laid over black the colour is multiplied by it. Skia folds the matrix
+        // and the table into one colour filter, drawn with the composite. Bending a copy of the page, the luma is a grey
+        // of its own, the table makes it the share kept, and the colour is multiplied by that, all opaque: Firefox holds
+        // a colour matrix's factors to 1/128 and the colour premultiplied by alpha to a byte, which on dark glass came
+        // out 1.7 levels bright.
+        if (mirrored) {
+          this.luma = svgEl('feColorMatrix', { in: input, type: 'matrix', result: 'luma' });
+          this.capNode = svgEl('feComponentTransfer', { in: 'luma', result: 'dimmed' }, ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table' })));
+          filter.append(this.luma, this.capNode, svgEl('feBlend', { in: 'coloured', in2: 'dimmed', mode: 'multiply', result: 'capped0' }));
+        } else {
+          this.capNode = svgEl('feComponentTransfer', { in: 'coloured', result: 'dimmed' }, svgEl('feFuncA', { type: 'table' }));
+          filter.append(this.capNode, svgEl('feFlood', { 'flood-color': '#000', 'flood-opacity': 1, result: 'black' }),
+            svgEl('feComposite', { in: 'dimmed', in2: 'black', operator: 'over', result: 'capped0' }));
+        }
         // where the backdrop is transparent (a transparent or vibrant window's), the glass stays so
-        svgEl('feComposite', { in: 'capped0', in2: 'SourceGraphic', operator: 'in', result: 'capped' }));
-      return 'capped';
+        filter.append(svgEl('feComposite', { in: 'capped0', in2: 'SourceGraphic', operator: 'in', result: 'capped' }));
+      }
+      this.applyColour();
+      return this.capped() ? 'capped' : 'coloured';
     };
     // macOS colours its glass after the fringe has moved the channels apart, so a colour that mixes them (saturation,
     // macOS's own matrix) widens the fringe: then the colour comes after the bend. Otherwise it's the same either way,
@@ -939,11 +952,14 @@ export class Lens {
     return o.bevelMode === 4 && o.variant === 'regular' && this.host.env().dark;
   }
 
-  /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
-  private capTable() {
+  /**
+   * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+   * current strength.
+   */
+  private capTable(luma = false) {
     const cap = 1 + (this.maxLuma() - 1) * this.amount();
     return Array.from({ length: 33 }, (_, k) => {
-      const l = 2 * (k / 32) - 1;
+      const l = luma ? k / 32 : 2 * (k / 32) - 1;
       return +(l <= cap ? 1 : cap / l).toFixed(4);
     }).join(' ');
   }
@@ -1003,8 +1019,7 @@ export class Lens {
     if (o.bevelMode === 4) {
       if (!this.bends) this.setBackdrop(o.variant === 'identity' || this.amount() <= 0 ? 'none' : this.cssBackdrop());
       const set = (node: Element | null | undefined, k: string, v: string) => (node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0);
-      if (+this.frostTo(this.frost() * this.amount()) + set(this.capNode?.firstElementChild, 'tableValues', this.capTable())
-        + set(this.colour, 'values', this.matrix().join(' '))) this.changed();
+      if (+this.frostTo(this.frost() * this.amount()) + +this.applyColour()) this.changed();
     }
     // The map and light are drawn for the settled size; meanwhile the old ones stretch.
     clearTimeout(this.settleTimer);
@@ -1478,9 +1493,34 @@ export class Lens {
   }
 
   private recolour() {
-    this.colour?.setAttribute('values', this.matrix().join(' '));
-    this.capNode?.firstElementChild?.setAttribute('tableValues', this.capTable());
+    this.applyColour();
     this.changed();
+  }
+
+  /**
+   * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+   * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+   */
+  private applyColour() {
+    let changed = false;
+    const set = (node: Element | null | undefined, k: string, v: string) => {
+      if (node && node.getAttribute(k) !== v) {
+        node.setAttribute(k, v);
+        changed = true;
+      }
+    };
+    const m = this.matrix();
+    if (this.luma) {
+      const row = [2 * m[15], 2 * m[16], 2 * m[17], 0, 2 * m[19] - 1].map((v) => +v.toFixed(4));
+      set(this.colour, 'values', [...m.slice(0, 15), 0, 0, 0, 1, 0].join(' '));
+      set(this.luma, 'values', [...row, ...row, ...row, 0, 0, 0, 1, 0].join(' '));
+      const table = this.capTable(true);
+      this.capNode?.childNodes.forEach((f) => set(f as Element, 'tableValues', table));
+    } else {
+      set(this.colour, 'values', m.join(' '));
+      set(this.capNode?.firstElementChild, 'tableValues', this.capTable());
+    }
+    return changed;
   }
 
   private bindPointer() {
