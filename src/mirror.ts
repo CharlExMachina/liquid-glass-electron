@@ -430,8 +430,13 @@ export class Mirror {
     if (key === this.placed) return false;
     const resized = this.placed.split(',').slice(6).join() !== key.split(',').slice(6).join();
     this.placed = key;
+    // Chromium's backdrop filter works from the glass's top left moved to the nearest whole px (its maps are sampled
+    // there, the reads a coordinate picture shows): the filtered copy is put there, and the copy of the page moved
+    // back as far, so it still lines up with the page.
+    const sx = (Math.round(r.left) - r.left) / kx, sy = (Math.round(r.top) - r.top) / ky;
+    Object.assign(this.host.style, { left: `${sx}px`, top: `${sy}px` });
     Object.assign(this.viewport.style, {
-      left: `${-r.left / kx}px`, top: `${-r.top / ky}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px`,
+      left: `${-r.left / kx - sx}px`, top: `${-r.top / ky - sy}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px`,
       transform: kx === 1 && ky === 1 ? '' : `scale(${1 / kx}, ${1 / ky})`,
     });
     Object.assign(this.icb.style, { left: `${-scrollX}px`, top: `${-scrollY}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px` });
