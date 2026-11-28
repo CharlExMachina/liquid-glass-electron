@@ -98,6 +98,10 @@ export declare function installStyles(): void;
  * d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
  * device px: to the level as these boxes have it).
  *
+ * `cuts`: a displacement cut to a part of the element (its primitive subregion), merged with the rest, is drawn right.
+ * WebKit leaves the lower rows of such a pass transparent once a node after it reads them (the gate's fringe at 2×, cut
+ * into a top and a bottom tile: the bottom third without red), so there a pass is never cut (reads.ts, exactMap).
+ *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
  */
@@ -107,6 +111,7 @@ export interface Engine {
     read: (v: number) => number;
     nudge: number;
     oddBlur: boolean;
+    cuts: boolean;
 }
 export declare function engine(): Engine;
 /** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */

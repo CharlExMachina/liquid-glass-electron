@@ -413,7 +413,7 @@ function engine() {
   const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
   const webkit = !isChromium && /AppleWebKit\//.test(ua);
   const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
-  return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit };
+  return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit };
 }
 function chromium() {
   if (typeof navigator === "undefined") return false;
@@ -1060,8 +1060,34 @@ function chromiumShifts(g, across, down, pass, dpr) {
   }
   return { x, y, most: most2 };
 }
-function exactMap(s, width, height2, read, cover = null) {
-  const H = Math.min(s.most, 32767), scale = 2 * (H + 1);
+var MOST = 126;
+var TILES = 16;
+function tiles(s, width, height2, cover) {
+  if (s.most <= MOST) return [{ x: 0, y: 0, w: width, h: height2, dx: 0, dy: 0 }];
+  const out = [];
+  const cut = (x, y, w, h) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let j = y; j < y + h; j++) for (let i = x, p = j * width + x; i < x + w; i++, p++) {
+      if (cover && !cover[p]) continue;
+      x0 = Math.min(x0, s.x[p]);
+      x1 = Math.max(x1, s.x[p]);
+      y0 = Math.min(y0, s.y[p]);
+      y1 = Math.max(y1, s.y[p]);
+    }
+    const across = x1 - x0 > 2 * MOST, down = y1 - y0 > 2 * MOST;
+    if (!across && !down) {
+      out.push({ x, y, w, h, dx: x0 > x1 ? 0 : Math.round((x0 + x1) / 2), dy: x0 > x1 ? 0 : Math.round((y0 + y1) / 2) });
+      return out.length <= TILES;
+    }
+    if (out.length >= TILES) return false;
+    if (across && w > 1 || h === 1) return cut(x, y, w >> 1, h) && cut(x + (w >> 1), y, w - (w >> 1), h);
+    return cut(x, y, w, h >> 1) && cut(x, y + (h >> 1), w, h - (h >> 1));
+  };
+  return cut(0, 0, width, height2) ? out : null;
+}
+function exactMap(s, width, height2, read, cover = null, cut = true) {
+  const parts = cut && tiles(s, width, height2, cover) || [{ x: 0, y: 0, w: width, h: height2, dx: 0, dy: 0 }];
+  const H = Math.min(parts.length > 1 ? MOST : s.most, 32767), scale = 2 * (H + 1);
   const lut = new Uint8Array(2 * H + 1), best = new Float64Array(2 * H + 1).fill(-1);
   const at = (c) => scale * (c / 255 - 0.5);
   for (let c = 0; c < 256; c++) {
@@ -1087,14 +1113,18 @@ function exactMap(s, width, height2, read, cover = null) {
       }
     }
   }
+  const byte = (v) => lut[Math.min(Math.max(v, -H), H) + H];
   const data = new Uint8ClampedArray(width * height2 * 4);
-  for (let p = 0, k = 0; p < width * height2; p++, k += 4) {
-    data[k] = lut[s.y[p] + H];
-    data[k + 1] = lut[s.x[p] + H];
-    if (cover) data[k + 2] = cover[p];
-    data[k + 3] = 255;
+  for (const t of parts) {
+    for (let j = t.y; j < t.y + t.h; j++) for (let i = t.x, p = j * width + i; i < t.x + t.w; i++, p++) {
+      const k = 4 * p;
+      data[k] = byte(s.y[p] - t.dy);
+      data[k + 1] = byte(s.x[p] - t.dx);
+      if (cover) data[k + 2] = cover[p];
+      data[k + 3] = 255;
+    }
   }
-  return { pixels: { width, height: height2, data }, scale };
+  return { pixels: { width, height: height2, data }, scale, tiles: parts };
 }
 
 // src/watch.ts
@@ -2544,7 +2574,7 @@ var Lens = class {
   following = 0;
   lightUrl = null;
   // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2); each with its source's move,
-  // or, bending a copy of the page, its own map
+  // or, bending a copy of the page, its own map, read in tiles where it has them (see tile)
   passes = [];
   // with fringing, red's and blue's maps (see applyStrength)
   fringeMaps = [];
@@ -3059,12 +3089,12 @@ var Lens = class {
       if (mirrored) {
         const image2 = svgEl("feImage", { preserveAspectRatio: "none", x: 0, y: 0, width: 1, height: 1, result: `${result}map` });
         const node2 = svgEl("feDisplacementMap", { in: src, in2: `${result}map`, xChannelSelector: "G", yChannelSelector: "R", result });
-        this.passes.push({ node: node2, source: null, image: image2, channel, map: 0 });
+        this.passes.push({ node: node2, source: null, image: image2, channel, map: 0, tiles: [], merge: null });
         return [image2, node2];
       }
       const source2 = svgEl("feOffset", { in: src, dx: 0, dy: 0, result: `${result}in` });
       const node = svgEl("feDisplacementMap", { in: `${result}in`, in2: map, xChannelSelector: "A", yChannelSelector: "R", result });
-      this.passes.push({ node, source: source2, image: null, channel, map: 0 });
+      this.passes.push({ node, source: source2, image: null, channel, map: 0, tiles: [], merge: null });
       return [source2, node];
     };
     if (fringe) {
@@ -3562,8 +3592,45 @@ var Lens = class {
     clearTimeout(this.exactTimer);
     const shown = this.exactShown, dpr = devicePixelRatio || 1;
     if (!shown || shown.sized !== sized || shown.passes.some((p) => !p.scale)) return this.drawExactly(key, chromium2);
-    this.passes.forEach((p, i) => p.node.setAttribute("scale", String(+(shown.scales[i] * chromium2[i].scale / (shown.passes[i].scale || 1) / dpr).toFixed(4))));
+    this.passes.forEach((p, i) => {
+      const k = chromium2[i].scale / (shown.passes[i].scale || 1), scale = String(+(shown.scales[i] * k / dpr).toFixed(4));
+      p.node.setAttribute("scale", scale);
+      for (const t of p.tiles) {
+        setAttrs(t.offset, { dx: -Math.round(t.dx * k) / dpr, dy: -Math.round(t.dy * k) / dpr });
+        t.node.setAttribute("scale", scale);
+      }
+    });
     this.exactTimer = window.setTimeout(() => this.drawExactly(key, chromium2), SETTLE);
+  }
+  /**
+   * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+   * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+   * the pass's place. One tile about no shift is the pass's own displacement.
+   */
+  tile(p, tiles2, scale, dpr) {
+    const s = String(+(scale / dpr).toFixed(4)), result = p.node.getAttribute("result");
+    const old = p.tiles;
+    if (tiles2.length === 1 && !tiles2[0].dx && !tiles2[0].dy) {
+      if (p.merge) p.merge.replaceWith(p.node);
+      p.merge = null;
+    } else {
+      const reach = scale / 2 / dpr;
+      p.tiles = tiles2.map((t, k) => {
+        const rect = { x: t.x / dpr, y: t.y / dpr, width: t.w / dpr, height: t.h / dpr };
+        const offset = svgEl("feOffset", { in: p.node.getAttribute("in"), dx: -t.dx / dpr, dy: -t.dy / dpr, x: rect.x - reach, y: rect.y - reach, width: rect.width + 2 * reach, height: rect.height + 2 * reach, result: `${result}t${k}in` });
+        const node = svgEl("feDisplacementMap", { in: `${result}t${k}in`, in2: p.node.getAttribute("in2"), xChannelSelector: "G", yChannelSelector: "R", scale: s, ...rect, result: `${result}t${k}` });
+        return { offset, node, dx: t.dx, dy: t.dy };
+      });
+      const merge = svgEl("feMerge", { result }, ...p.tiles.map((_, k) => svgEl("feMergeNode", { in: `${result}t${k}` })));
+      (p.merge ?? p.node).replaceWith(...p.tiles.flatMap((t) => [t.offset, t.node]), merge);
+      p.merge = merge;
+    }
+    if (!p.merge) p.tiles = [];
+    for (const t of old) {
+      t.offset.remove();
+      t.node.remove();
+    }
+    p.node.setAttribute("scale", s);
   }
   drawExactly(key, chromium2) {
     const source = this.maps[0]?.source;
@@ -3580,8 +3647,8 @@ var Lens = class {
     let drawn = exactCache.get(key);
     if (!drawn) {
       drawn = chromium2.map((p) => {
-        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover);
-        return { url: toDataURL(made.pixels), scale: made.scale };
+        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover, engine().cuts);
+        return { url: toDataURL(made.pixels), scale: made.scale, tiles: made.tiles };
       });
       if (exactCache.size >= 16) exactCache.delete(exactCache.keys().next().value);
       exactCache.set(key, drawn);
@@ -3591,7 +3658,7 @@ var Lens = class {
       if (this.exactKey !== key || this.passes !== passes) return;
       passes.forEach((p, i) => {
         p.image?.setAttribute("href", maps[i].url);
-        p.node.setAttribute("scale", String(+(maps[i].scale / dpr).toFixed(4)));
+        this.tile(p, maps[i].tiles, maps[i].scale, dpr);
       });
       this.exactShown = { sized, passes: chromium2, scales: maps.map((d) => d.scale) };
     });

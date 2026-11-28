@@ -244,6 +244,12 @@ export declare class Lens {
      * and new ones are drawn once the scales have held for SETTLE ms.
      */
     private bendExactly;
+    /**
+     * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+     * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+     * the pass's place. One tile about no shift is the pass's own displacement.
+     */
+    private tile;
     private drawExactly;
     /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
     private drawKeyLight;

@@ -48,13 +48,28 @@ export declare const tableBytes: (values: string, map?: boolean) => Uint8Array<A
  */
 export declare function chromiumShifts(g: Greys, across: Uint8Array, down: Uint8Array, pass: ChromiumPass, dpr: number): Shifts;
 /**
- * A map `read` reads exactly (`read`: the whole pixel an engine's feDisplacementMap reads for a shift of v px): R the
- * shift down, G across, a byte each, B a free shape's coverage (`cover`), opaque; and the scale it's read at (device
- * px). At twice the largest shift (and a pixel more), a byte is less than a pixel of shift, so each shift has bytes of
- * its own: the one in the middle of them is used, as far from where the rounding changes as can be. Past 126 px of
- * shift a byte is more than a pixel, and a shift without a byte of its own gets the nearest.
+ * A part of the map (device px) and the shift its bytes are about: the pass reads it with its source moved by −dx, −dy.
  */
-export declare function exactMap(s: Shifts, width: number, height: number, read: (v: number) => number, cover?: Uint8Array | null): {
+export interface Tile {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    dx: number;
+    dy: number;
+}
+/**
+ * A map `read` reads exactly (`read`: the whole pixel an engine's feDisplacementMap reads for a shift of v px): R the
+ * shift down, G across, a byte each, B a free shape's coverage (`cover`), opaque; the scale it's read at (device px);
+ * and its tiles. At twice the largest shift (and a pixel more), a byte is less than a pixel of shift, so each shift
+ * has bytes of its own: the one in the middle of them is used, as far from where the rounding changes as can be. Past
+ * MOST px a byte would be more than a pixel, so the map is cut into tiles (see tiles), each one's bytes about its own
+ * middle shift, at the scale for MOST. Where it isn't (`cut` false: an engine that can't draw a pass in tiles, or a
+ * map that would take too many), it's one tile at the scale for its largest shift, and a shift without a byte of its
+ * own reads the nearest that has one.
+ */
+export declare function exactMap(s: Shifts, width: number, height: number, read: (v: number) => number, cover?: Uint8Array | null, cut?: boolean): {
     pixels: Pixels;
     scale: number;
+    tiles: Tile[];
 };
