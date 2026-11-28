@@ -23,39 +23,50 @@ export interface Greys { width: number; height: number; across: Uint8Array; down
 /** Per device pixel, the shift a pass reads, device px; and the largest of them. */
 export interface Shifts { x: Int16Array; y: Int16Array; most: number }
 
+/** Mitchell and Netravali's cubic (B = C = ⅓) at x map px from a pixel's centre: Skia's high quality resampling. */
+function mitchell(x: number) {
+  x = Math.abs(x);
+  return (x < 1 ? 7 * x ** 3 - 12 * x ** 2 + 16 / 3 : x < 2 ? (-7 / 3) * x ** 3 + 12 * x ** 2 - 20 * x + 32 / 3 : 0) / 6;
+}
+
 /**
  * The map's greys (`pixels`' channels 0, 1 and, with `cover`, 2, placed at `rect` in the element's px) at the centre of
- * each device pixel of a w × h px element, as Chromium stretches an image: bilinear, the edge's pixels carried on,
- * rounded.
+ * each device pixel of a w × h px element, as Chromium stretches an image: magnified, by Mitchell's cubic (an feImage
+ * is drawn at high quality), otherwise bilinear; the edge's pixels carried on, rounded.
  */
 export function stretchMap(pixels: Pixels, rect: Rect, w: number, h: number, dpr: number, cover = false): Greys {
   const width = Math.max(1, Math.ceil(w * dpr - 1e-6)), height = Math.max(1, Math.ceil(h * dpr - 1e-6));
-  const across = new Uint8Array(width * height), down = new Uint8Array(width * height);
-  const planes = [across, down, ...(cover ? [new Uint8Array(width * height)] : [])];
+  const planes = Array.from({ length: cover ? 3 : 2 }, () => new Uint8Array(width * height));
   const { width: W, height: H, data } = pixels;
-  // per column and row, the two map pixels either side of the centre and the weight of the second
+  const cubic = W < rect.w * dpr && H < rect.h * dpr;
+  // per column and row, the four map pixels around the centre and their weights
   const axis = (n: number, from: number, size: number, count: number) => {
-    const lo = new Int32Array(n), hi = new Int32Array(n), t = new Float64Array(n);
+    const at = new Int32Array(4 * n), weight = new Float64Array(4 * n);
     for (let i = 0; i < n; i++) {
-      const u = (((i + 0.5) / dpr - from) / size) * count - 0.5, f = Math.floor(u);
-      lo[i] = Math.min(Math.max(f, 0), count - 1);
-      hi[i] = Math.min(Math.max(f + 1, 0), count - 1);
-      t[i] = u - f;
+      const u = (((i + 0.5) / dpr - from) / size) * count - 0.5, f = Math.floor(u), t = u - f;
+      for (let k = 0; k < 4; k++) {
+        at[4 * i + k] = Math.min(Math.max(f - 1 + k, 0), count - 1);
+        weight[4 * i + k] = cubic ? mitchell(k - 1 - t) : k === 1 ? 1 - t : k === 2 ? t : 0;
+      }
     }
-    return { lo, hi, t };
+    return { at, weight };
   };
   const cols = axis(width, rect.x, rect.w, W), rows = axis(height, rect.y, rect.h, H);
-  for (let j = 0; j < height; j++) {
-    const r0 = rows.lo[j] * W, r1 = rows.hi[j] * W, ty = rows.t[j];
-    for (let i = 0; i < width; i++) {
-      const a = (r0 + cols.lo[i]) * 4, b = (r0 + cols.hi[i]) * 4, c = (r1 + cols.lo[i]) * 4, d = (r1 + cols.hi[i]) * 4, tx = cols.t[i];
-      for (let ch = 0; ch < planes.length; ch++) {
-        const top = data[a + ch] + (data[b + ch] - data[a + ch]) * tx, bottom = data[c + ch] + (data[d + ch] - data[c + ch]) * tx;
-        planes[ch][j * width + i] = Math.round(top + (bottom - top) * ty);
+  // each row of the map's columns, stretched down first
+  const column = new Float64Array(W), { at: ca, weight: cw } = cols;
+  for (let ch = 0; ch < planes.length; ch++) {
+    const plane = planes[ch];
+    for (let j = 0, q = 0; j < height; j++, q += 4) {
+      const r0 = rows.at[q] * W * 4 + ch, r1 = rows.at[q + 1] * W * 4 + ch, r2 = rows.at[q + 2] * W * 4 + ch, r3 = rows.at[q + 3] * W * 4 + ch;
+      const w0 = rows.weight[q], w1 = rows.weight[q + 1], w2 = rows.weight[q + 2], w3 = rows.weight[q + 3];
+      for (let c = 0, o = 0; c < W; c++, o += 4) column[c] = w0 * data[r0 + o] + w1 * data[r1 + o] + w2 * data[r2 + o] + w3 * data[r3 + o];
+      for (let i = 0, k = 0, p = j * width; i < width; i++, k += 4, p++) {
+        const v = cw[k] * column[ca[k]] + cw[k + 1] * column[ca[k + 1]] + cw[k + 2] * column[ca[k + 2]] + cw[k + 3] * column[ca[k + 3]];
+        plane[p] = Math.round(v < 0 ? 0 : v > 255 ? 255 : v);
       }
     }
   }
-  return { width, height, across, down, cover: planes[2] ?? null };
+  return { width, height, across: planes[0], down: planes[1], cover: planes[2] ?? null };
 }
 
 /**

@@ -29,6 +29,8 @@ div').shadowRoot` holds the page, and that typing into the glass's form works.
 - Each engine stretches a map, un-premultiplies it and rounds a shift its own way (`engine().read`): a map shared
   with Chromium reads a pixel off in most of the glass. The passes' own maps are worked out on the CPU as Chromium
   reads its map, a byte per pixel of shift. Check it with a picture of its own coordinates under the glass.
+- Chromium magnifies an feImage with Mitchell's cubic (B = C = ⅓), not bilinearly, and draws one of a pixel per device
+  pixel as it is (`stretchMap`). Bilinear greys read Chromium's pixel in 92% of a star's glass, Mitchell's in 99.5%.
 - WebKit sizes what it filters by adding up every displacement's half scale: a filter region that reaches less far
   past the element draws the bent glass that much up and to the left (`outsets` in `place()`).
 - Chromium's backdrop filter works from the glass's top left rounded to a whole CSS px; the filtered copy is put

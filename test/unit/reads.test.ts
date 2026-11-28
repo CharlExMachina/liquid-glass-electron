@@ -44,10 +44,19 @@ test('Chromium\'s reads, as measured: down premultiplied by an across of 192, sc
   assert.deepEqual([...s.x], downs.map(() => 66));
 });
 
-test('a map is stretched as Chromium stretches an image: bilinear, the edge carried on, rounded', () => {
-  const pixels = { width: 2, height: 1, data: Uint8ClampedArray.from([0, 0, 0, 255, 255, 255, 0, 255]) };
-  const g = stretchMap(pixels, { x: 0, y: 0, w: 4, h: 1 }, 4, 1, 1);
-  assert.deepEqual([...g.across], [0, 64, 191, 255]);
+const greyMap = (n: number, values: number[]) => ({ width: n, height: n, data: Uint8ClampedArray.from(values.flatMap((v) => [v, v, v, 255])) });
+
+test('a map is stretched as Chromium stretches an image, as measured', () => {
+  // (a 4 × 4 grey feImage over 160 px at 1×, and what Chromium drew along row 70; bilinear is up to 4 off:
+  // 132 137 154 168 174 179 183 185)
+  const pixels = greyMap(4, [152, 76, 138, 252, 172, 135, 222, 234, 19, 255, 53, 49, 254, 15, 98, 7]);
+  const g = stretchMap(pixels, { x: 0, y: 0, w: 160, h: 160 }, 160, 160, 1);
+  assert.deepEqual([5, 25, 45, 65, 85, 105, 125, 145].map((x) => g.across[70 * 160 + x]), [129, 136, 156, 172, 178, 182, 185, 187]);
   // at 2×, a byte per device pixel
-  assert.equal(stretchMap(pixels, { x: 0, y: 0, w: 4, h: 1 }, 4, 1, 2).across.length, 16);
+  assert.equal(stretchMap(pixels, { x: 0, y: 0, w: 160, h: 160 }, 160, 160, 2).across.length, 320 * 320);
+});
+
+test('a map of a pixel per device pixel is read as it is', () => {
+  const values = Array.from({ length: 64 }, (_, i) => (i * 97) % 256), g = stretchMap(greyMap(8, values), { x: 0, y: 0, w: 4, h: 4 }, 4, 4, 2);
+  assert.deepEqual([...g.across], values);
 });
