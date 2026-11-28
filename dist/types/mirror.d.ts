@@ -31,7 +31,9 @@ export declare class Mirror {
      * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
      * the left as its outsets for the filter reach (it adds up displacements' half scales), and fits that in the region
      * as if it started where the region does: past a region that reaches less far, the copy would be drawn moved right
-     * and down by the difference.
+     * and down by the difference. Nor does it go past the glass's right and bottom edges where Chromium's backdrop
+     * filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the frost of
+     * macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a level).
      */
     setSize(w: number, h: number, reach: number): void;
     destroy(): void;
