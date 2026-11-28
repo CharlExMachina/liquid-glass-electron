@@ -8,7 +8,7 @@ export declare class Mirror {
     private readonly sheets;
     private sheetCopies;
     private readonly held;
-    private reach;
+    private from;
     private readonly viewport;
     private readonly icb;
     private html;
@@ -28,14 +28,16 @@ export declare class Mirror {
     setFilter(css: string): void;
     /**
      * The glass's border box: its size, and its borders (the clip is placed in its padding box); and how far past it the
-     * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
-     * the left as its outsets for the filter reach (outsets.ts), and fits that in the region as if it started where the
-     * region does: past a region that reaches less far, the copy would be drawn moved right and down by the difference
-     * (Safari 26 draws it so whatever the copy: there the region reaches as far as the outsets, Lens.place). Nor does it go past the glass's right and bottom edges where Chromium's backdrop
-     * filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the frost of
-     * macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a level).
+     * filter's region reaches up and to the left (`from`) and right and down (`reach`), which is as far as the copy goes.
+     * WebKit draws the filter's input from as far up and to the left as its outsets for the filter reach (outsets.ts),
+     * and fits that in the region as if it started where the region does: past a region that reaches less far, the copy
+     * would be drawn moved right and down by the difference (Safari 26 draws it so whatever the copy: there the region
+     * reaches as far as the outsets, Lens.place). Nor does it go past the glass's right and bottom edges where Chromium's
+     * backdrop filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the
+     * frost of macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a
+     * level).
      */
-    setSize(w: number, h: number, reach: number): void;
+    setSize(w: number, h: number, from: number, reach: number): void;
     destroy(): void;
     /** The copy made anew: the body cloned, the page's stylesheets, the root's style, scroll positions, animations. */
     private build;
