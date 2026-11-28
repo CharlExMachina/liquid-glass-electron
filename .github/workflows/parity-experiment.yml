@@ -1,5 +1,5 @@
-# TEMPORARY: does turning Safari's GPU drawing off change what Safari draws? One runner, one Chrome, one scale:
-# the gate's Safari with GPU drawing on, then off. Removed before merge.
+# TEMPORARY: is Chrome's reference the same from one launch to the next on the Intel runner, and does turning
+# Safari's GPU drawing off change what Safari draws? Removed before merge.
 name: parity-experiment
 
 on:
@@ -10,10 +10,12 @@ permissions:
   contents: read
 
 jobs:
-  safari-gpu-ab:
-    name: experiment safari GPU drawing on and off (macos-15-intel)
+  intel:
+    name: experiment chrome determinism and safari GPU drawing (macos-15-intel)
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 45
+    env:
+      CI: ''
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -24,10 +26,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm bundle
       - run: sudo safaridriver --enable
+      - name: Chrome against Chrome, twice
+        run: |
+          for i in 1 2; do node test/parity/run.mjs --browsers=chrome || true; mv test/parity/out "$RUNNER_TEMP/out/chrome-$i" 2>/dev/null || { mkdir -p "$RUNNER_TEMP/out" && mv test/parity/out "$RUNNER_TEMP/out/chrome-$i"; }; done
       - name: Safari with GPU drawing on
-        run: node test/parity/run.mjs --browsers=chrome,safari || true; mv test/parity/out "$RUNNER_TEMP/gpu-on"
-        env:
-          CI: ''
+        run: node test/parity/run.mjs --browsers=chrome,safari || true; mv test/parity/out "$RUNNER_TEMP/out/gpu-on"
       - name: Safari with GPU drawing off
         run: |
           for k in UseGPUProcessForDOMRenderingEnabled UseGPUProcessForCanvasRenderingEnabled AcceleratedDrawingEnabled CanvasUsesAcceleratedDrawing; do
@@ -35,12 +38,9 @@ jobs:
           done
           defaults write com.apple.Safari com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled -bool NO
           pkill -f "MacOS/Safari" || true
-          node test/parity/run.mjs --browsers=chrome,safari || true; mv test/parity/out "$RUNNER_TEMP/gpu-off"
-        env:
-          CI: ''
-      - uses: actions/upload-artifact@v4
+          node test/parity/run.mjs --browsers=chrome,safari || true; mv test/parity/out "$RUNNER_TEMP/out/gpu-off"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
         with:
-          name: safari-gpu-ab
-          path: |
-            ${{ runner.temp }}/gpu-on/summary.md
-            ${{ runner.temp }}/gpu-off/summary.md
+          name: intel-experiment
+          path: ${{ runner.temp }}/out/
