@@ -18,6 +18,7 @@
 // A source named by a selector is whatever matches it now: glass whose picture isn't in the document yet (or was
 // replaced, or couldn't be read as it was) is told when the document changes, and looks again (watchSources).
 import type { Pixels } from './maps.ts';
+import { REST, wake, watch } from './watch.ts';
 
 export type BackdropSource = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
 type Box = { x: number; y: number; w: number; h: number };
@@ -814,15 +815,12 @@ function renderer(): Renderer {
 const glasses = new Set<GlGlass>();
 // glass with a source named: each looks its source up again when the document may have another for it
 const watchers = new Set<() => void>();
-let stale = false;
+let stale = false, looked = 0;
 // what a selector may match by, and what decides whether a source can be read
 const SOURCE_ATTRIBUTES = ['src', 'srcset', 'crossorigin', 'id', 'class'];
-let frame = 0, timer = 0, quiet = 0, listening = false;
 // a script that moves something sets a style or a class, here or on anything around it
 let mutations: MutationObserver | null = null;
-// frames of nothing changing before the look every frame becomes one every REST ms
-const QUIET = 30, REST = 1000;
-const EVENTS = ['scroll', 'wheel', 'pointermove', 'pointerdown', 'pointerup', 'touchmove', 'keydown', 'transitionrun', 'animationstart', 'load', 'play', 'seeked'];
+let unwatch: (() => void) | null = null;
 
 /**
  * Call `look` whenever the document may have another source for a glass: an element added or removed, a src, an id or
@@ -852,42 +850,24 @@ function drawDue(): boolean {
   return jobs.length > 0 && renderer().flush(jobs);
 }
 
-/** Something may have moved: look every frame again. */
-function wake() {
-  quiet = 0;
-  if (frame || !(glasses.size || watchers.size)) return;
-  clearTimeout(timer);
-  timer = 0;
-  frame = requestAnimationFrame(tick);
-}
-
-function tick() {
-  frame = 0;
-  if (!glasses.size && !watchers.size) return;
-  if (stale) {
+/**
+ * Once a frame while anything is going on, once a second otherwise (watch.ts): the sources looked up again if the
+ * document may have changed (or after a rest), and the glass drawn that's due. True if any was.
+ */
+function look(): boolean {
+  const now = performance.now();
+  if (stale || now - looked > REST / 2) {
     stale = false;
-    for (const look of [...watchers]) look();
+    for (const w of [...watchers]) w();
   }
-  const drew = !document.hidden && drawDue();
-  quiet = drew ? 0 : quiet + 1;
-  if (quiet < QUIET) frame = requestAnimationFrame(tick);
-  else timer = window.setTimeout(() => {
-    timer = 0;
-    stale = true;
-    frame = requestAnimationFrame(tick);
-  }, REST);
+  looked = now;
+  return !document.hidden && drawDue();
 }
 
 function listen(on: boolean) {
-  if (on === listening) return;
-  listening = on;
-  for (const type of EVENTS) {
-    if (on) document.addEventListener(type, wake, { capture: true, passive: true });
-    else document.removeEventListener(type, wake, { capture: true });
-  }
+  if (on === !!unwatch) return;
   if (on) {
-    window.addEventListener('resize', wake);
-    document.addEventListener('visibilitychange', wake);
+    unwatch = watch(look);
     for (const type of ['load', 'error']) document.addEventListener(type, changed, { capture: true, passive: true });
     mutations = new MutationObserver((records) => {
       if (records.some((r) => r.type === 'childList' || SOURCE_ATTRIBUTES.includes(r.attributeName!))) stale = true;
@@ -895,14 +875,11 @@ function listen(on: boolean) {
     });
     mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'hidden', ...SOURCE_ATTRIBUTES] });
   } else {
+    unwatch?.();
+    unwatch = null;
     mutations?.disconnect();
     mutations = null;
-    window.removeEventListener('resize', wake);
-    document.removeEventListener('visibilitychange', wake);
     for (const type of ['load', 'error']) document.removeEventListener(type, changed, { capture: true });
-    cancelAnimationFrame(frame);
-    clearTimeout(timer);
-    frame = timer = 0;
   }
 }
 

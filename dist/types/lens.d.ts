@@ -37,9 +37,10 @@ export declare class Lens {
     private maps;
     private colour;
     private capNode;
+    private luma;
     private fillBlur;
     private fillAlpha;
-    private blurNode;
+    private blurNodes;
     private mixNode;
     private surface;
     private key;
@@ -55,6 +56,7 @@ export declare class Lens {
     private gl;
     private glMap;
     private glNow;
+    private mirror;
     private glFailed;
     private unwatch;
     private w;
@@ -65,6 +67,12 @@ export declare class Lens {
     private mapGrid;
     private grid;
     private reach;
+    private outsets;
+    private wkOutsets;
+    private greys;
+    private exactKey;
+    private exactShown;
+    private exactTimer;
     private region;
     private mapKey;
     private lightKey;
@@ -106,7 +114,10 @@ export declare class Lens {
      */
     setNested(on: boolean): void;
     private nested;
-    /** The glass's own painting on a layer behind its content (see setNested), or on the element again. */
+    /**
+     * The glass's own painting on a layer behind its content (see setNested), or on the element again. A container's
+     * glass (an element of its own already) only moves its light onto a layer, over the copy of the page (mirror.ts).
+     */
     private setLayered;
     /** A group draws (true) or stops drawing (false) this element's glass: its own filter goes off or back on, at once. */
     setBatched(on: boolean): void;
@@ -131,6 +142,8 @@ export declare class Lens {
             pixels: Pixels;
         } | null;
     } | null;
+    /** Whether the glass bends. */
+    private bendsNow;
     /** What, in the options, decides which filter nodes there are. */
     private structureKey;
     /**
@@ -188,15 +201,29 @@ export declare class Lens {
     private maxLuma;
     /** Whether macOS's cap on dark regular glass's brightness applies. */
     private capped;
-    /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
+    /**
+     * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+     * current strength.
+     */
     private capTable;
     /** The frost, σ px: blurAmount's, and for macOS's glass (bevelMode 4) sized by the element as macOS sizes it. */
     private frost;
+    /**
+     * The frost's blur set to σ px, as Chromium blurs. In WebKit two nodes: two blurs (optics.ts, oddBlurs), or where its
+     * blur can't be as narrow as Chromium's, Chromium's Gaussian as a convolution across and one down (gaussianTaps); a
+     * node is swapped for the other kind where σ crosses over. True if it changed.
+     */
+    private frostTo;
     /** The shape changed (a container's members moved): draw it again now. */
     reshape(): void;
     private layout;
     /** Size the filters, and put the maps where they go: past the element by their margin. */
     private place;
+    /**
+     * In WebKit, its own outsets for the filter as it is now (outsets.ts), kept if they're the most yet: the region then
+     * isn't moved again as the strength is tweened back. True if they grew (the region has to reach further).
+     */
+    private grewOutsets;
     /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
     private cornerRadii;
     /** Resolves once the map and light asked for so far are on screen. */
@@ -221,6 +248,20 @@ export declare class Lens {
      */
     private applyLight;
     private applyStrength;
+    /**
+     * Bending a copy of the page, each pass reads a map of its own, which says where each of the element's device pixels
+     * reads: where Chromium's pass reads (reads.ts). A map is worked out for the scales it's drawn for, so while they
+     * change (a tween of the strength) the last maps are read at scales changed as theirs have (now and then a pixel off),
+     * and new ones are drawn once the scales have held for SETTLE ms.
+     */
+    private bendExactly;
+    /**
+     * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+     * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+     * the pass's place. One tile about no shift is the pass's own displacement.
+     */
+    private tile;
+    private drawExactly;
     /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
     private drawKeyLight;
     /**
@@ -231,6 +272,11 @@ export declare class Lens {
     private tweenBulge;
     private setPressed;
     private recolour;
+    /**
+     * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+     * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+     */
+    private applyColour;
     private bindPointer;
     destroy(): void;
 }

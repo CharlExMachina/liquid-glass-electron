@@ -63,9 +63,52 @@ export declare function predecode(url: string): Promise<void>;
  */
 export declare function installStyles(): void;
 /**
- * Whether `backdrop-filter: url(#svg-filter)` bends the backdrop here: Chromium (and so Electron) does; Firefox and
- * Safari accept the syntax but draw nothing, so there the glass is drawn by a shader over the backdrop the page names
- * (GlassOptions.backdropSource, webgl.ts), or falls back to a plain blur (with its light, fill and shadow).
- * globalThis.LIQUID_GLASS_FALLBACK = true forces the fallback.
+ * What the browser does with the glass's SVG filter, detected once.
+ *
+ * `backdrop`: `backdrop-filter: url(#svg-filter)` bends what's behind the element. Chromium (and so Electron) does;
+ * Safari and Firefox accept the syntax but draw nothing, so there the glass runs the same filter as a CSS `filter` over
+ * a copy of what's behind it (mirror.ts). Where it bends, the filter is drawn as Chromium's compositor draws it: a
+ * filter goes to the GPU as a tree, a node drawn once per read, so the fringe's three passes read a backdrop smoothed
+ * once in a filter of its own, chained before theirs; a filter reads past its region; and an image is moved by a whole
+ * device pixel.
+ *
+ * `read`: the whole device pixel the browser's feDisplacementMap reads for a shift of v px (measured with maps of a
+ * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
+ * WebKit toward zero after adding ½, Firefox toward zero. Outside Chromium the glass's maps are drawn for it (reads.ts).
+ *
+ * `nudge`: what an arithmetic feComposite's k4 and an feConvolveMatrix's bias get added for the browser to round
+ * their results to the nearest level, as Chromium does (measured over ramps of every level). WebKit truncates both: a
+ * hair over half a level (its sums carry float error). Firefox truncates its arithmetic too, but holds k4 to 1/128 of
+ * the range, which no nudge gets through; its convolutions round.
+ *
+ * `oddBlur`: feGaussianBlur's three boxes are all of an odd size, 3 device px at least. Firefox blurs by boxes of d, d
+ * and d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
+ * device px: to the level as these boxes have it), and by three of 3 for any σ under 1.33 device px. Chrome 158 blurs
+ * by a Gaussian (a step blurred at σ 0.3 to 6 device px: within half a level of one).
+ *
+ * `outsets`: the browser draws a filter's input from as far up and to the left of the filtered element as its own
+ * outsets for the filter reach (outsets.ts), and puts it where the filter's region starts. Safari 26 does (WebKit before
+ * 309937@main): where the region reaches less far, what the filter draws is moved right and down by the difference,
+ * unless the page's top or left edge cuts both short alike (Safari 26.6 at 1×: the gate's regular glass 70 px right,
+ * its outsets 174 px against a region of 103). Safari 27 gives the filter its input at the region, which then only
+ * needs the copy of the page held to it (mirror.ts, setSize); a region that reaches as far as the outsets is right in
+ * both.
+ *
+ * `cuts`: a displacement cut to a part of the element (its primitive subregion), merged with the rest, is drawn right.
+ * WebKit leaves the lower rows of such a pass transparent once a node after it reads them (the gate's fringe at 2×, cut
+ * into a top and a bottom tile: the bottom third without red), so there a pass is never cut (reads.ts, exactMap).
+ *
+ * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
+ * test them against it).
  */
-export declare function supportsSvgBackdrop(): boolean;
+export interface Engine {
+    backdrop: boolean;
+    read: (v: number) => number;
+    nudge: number;
+    oddBlur: boolean;
+    outsets: boolean;
+    cuts: boolean;
+}
+export declare function engine(): Engine;
+/** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
+export declare const blurOnly: () => boolean;

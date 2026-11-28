@@ -101,6 +101,21 @@ export declare function lightAt(d: number, nx: number, ny: number, top: number, 
  */
 export declare const blurSigma: (blurAmount: number) => number;
 /**
+ * Two blurs in a row, σ px each, that blur as Chromium's one of `sigma` does in WebKit, whose boxes are all odd (dom.ts,
+ * engine). Chromium's boxes are d, d and d + 1 device px; where d is even, the first blur is three of d − 1 and the
+ * second three of the odd size closest to making up the rest of Chromium's variance (a step comes out within a level
+ * of Chromium's from d = 8 on, and 5 levels off at d = 4, against 9 with one blur). Where d is odd, `sigma` and none.
+ */
+export declare function oddBlurs(sigma: number, dpr: number): [number, number];
+/**
+ * Chromium's blur of σ device px as WebKit can't blur it, or null where it can (oddBlurs). Chrome blurs by a Gaussian
+ * (dom.ts, engine); WebKit by three boxes of an odd size, 3 device px at least, which below σ ≈ 1.86 (where its boxes
+ * would be 3 or less) is too wide, or near 1.86 too narrow: a step blurred at 1 device px, 6 levels off on average,
+ * and the gate's strength glass at 1× 2.7 off its ideal. There, the weights of Chromium's Gaussian a device pixel
+ * apart, out to 3σ, for a convolution across and then down (the gate's strength glass: 0.06 off its ideal).
+ */
+export declare function gaussianTaps(sigma: number): number[] | null;
+/**
  * Its tint: a mix toward the colour multiplied by (0.92, 0.95, 1.05), a cool glass. With a tint colour of our own,
  * the mix is toward the colour multiplied by that. Returned as the diagonal of a colour matrix.
  */

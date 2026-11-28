@@ -18,9 +18,12 @@
 // Light doesn't bend: Fresnel, specular and edge light are a border-image, painted once and kept.
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
-import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, outlineShadow, tintGains, type Radii } from './optics.ts';
-import { encodeTables, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, supportsSvgBackdrop, svgEl, toDataURL } from './dom.ts';
+import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, gaussianTaps, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
+import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, svgEl, toDataURL } from './dom.ts';
+import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
+import { Mirror } from './mirror.ts';
+import { webkitOutsets } from './outsets.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
 
 // Map pixels per CSS px: about this many pixels in a map (per-frame cost follows its bytes), between 0.08 and 0.5 per
@@ -62,8 +65,11 @@ function smoothKernel(point: boolean): Record<string, string | number> {
 
 let nextId = 0;
 
-/** Whether glass here is drawn by a shader, given a source: where the compositor can't bend, or when asked for. */
-const shaderHere = () => !supportsSvgBackdrop() || !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
+/**
+ * Whether glass is drawn by a shader, given a source: only when asked for (globalThis.LIQUID_GLASS_WEBGL = true).
+ * Elsewhere the compositor bends it (Chromium), or the glass's filter bends a copy of the page (mirror.ts).
+ */
+const shaderHere = () => !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
 
 // what a page got wrong with a backdropSource, said once per source
 const warned = new WeakSet<Element>(), warnedNames = new Set<string>();
@@ -73,8 +79,23 @@ function warnOnce(about: Element | string, ...message: unknown[]) {
   else warned.add(about);
   console.warn('liquid-glass-electron:', ...message);
 }
-interface MapEntry { urls: string[]; rimPx: number; margin: number; rect: { x: number; y: number; w: number; h: number }; grid: MapGrid; tables: { down: string; across: string; cover: string }; gl?: GlMap }
+interface MapEntry { urls: string[]; rimPx: number; margin: number; rect: { x: number; y: number; w: number; h: number }; grid: MapGrid; tables: { down: string; across: string; cover: string }; gl?: GlMap; pixels?: Pixels }
 const mapCache = new Map<string, MapEntry>();
+// bending a copy of the page, the passes' own maps (reads.ts), by what they're drawn for: a few, they're big
+const exactCache = new Map<string, { url: string; scale: number; tiles: Tile[] }[]>();
+/**
+ * A bending pass: its displacement, its source's move (Chromium) or its own map (a copy of the page), and which
+ * channel it bends; reading its map in tiles, each tile's moved source and displacement, merged.
+ */
+interface Pass {
+  node: SVGFEDisplacementMapElement;
+  source: SVGFEOffsetElement | null;
+  image: SVGFEImageElement | null;
+  channel: number;
+  map: number;
+  tiles: { offset: SVGFEOffsetElement; node: SVGFEDisplacementMapElement; dx: number; dy: number }[];
+  merge: SVGFEMergeElement | null;
+}
 // the key light's images (keyLightImage), by size, shape and scale: its pixels (for the shader) and a PNG of them
 const keyCache = new Map<string, { pixels: Pixels; url: string }>();
 const lightCache = new Map<string, { url: string; empty: string; slice: number; edge: number } | null>();
@@ -115,15 +136,19 @@ export class Lens {
   // the filters and the nodes that change
   private pre: SVGFilterElement | null = null;
   private main: SVGFilterElement | null = null;
-  // the map (drawn for refraction 1: the shift is linear in it, so a scale stands for it)
-  private maps: { images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; cover: SVGFEComponentTransferElement | null; rimPx: number; zero: { x: number; y: number } }[] = [];
+  // the map (drawn for refraction 1: the shift is linear in it, so a scale stands for it); bending a copy of the page,
+  // its pixels and its tables' bytes, which the passes' own maps are worked out from (see bendExactly)
+  private maps: { images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement] | null; cover: SVGFEComponentTransferElement | null; rimPx: number; zero: { x: number; y: number }; source: { pixels: Pixels; across: Uint8Array; down: Uint8Array; cover: Uint8Array | null } | null }[] = [];
   private colour: SVGFEColorMatrixElement | null = null;
-  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed
+  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed;
+  // bending a copy of the page, the luma as a grey of its own (see build)
   private capNode: SVGFEComponentTransferElement | null = null;
+  private luma: SVGFEColorMatrixElement | null = null;
   // macOS's blur fill: the wider blur, and its opacity
   private fillBlur: SVGFEGaussianBlurElement | null = null;
   private fillAlpha: SVGFEColorMatrixElement | null = null;
-  private blurNode: SVGFEGaussianBlurElement | null = null;
+  // the frost: a blur, or in WebKit two, or two convolutions (see frostTo)
+  private blurNodes: (SVGFEGaussianBlurElement | SVGFEConvolveMatrixElement)[] = [];
   private mixNode: SVGFECompositeElement | null = null;
   // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
   private surface: { images: [SVGFEImageElement, SVGFEImageElement]; gain: SVGFECompositeElement; offset: SVGFECompositeElement } | null = null;
@@ -137,8 +162,9 @@ export class Lens {
   private structure = '';
   private following = 0;
   private lightUrl: { url: string; empty: string; shadow?: string; mask?: string; box?: { x: number; y: number; w: number; h: number }; slice?: number; edge?: number; field?: boolean; free?: number } | null = null;
-  // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2)
-  private passes: { node: SVGFEDisplacementMapElement; source: SVGFEOffsetElement; channel: number; map: number }[] = [];
+  // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2); each with its source's move,
+  // or, bending a copy of the page, its own map, read in tiles where it has them (see tile)
+  private passes: Pass[] = [];
   // with fringing, red's and blue's maps (see applyStrength)
   private fringeMaps: SVGFEColorMatrixElement[] = [];
   private bends = false;
@@ -149,6 +175,9 @@ export class Lens {
   private glMap: GlMap | null = null;
   // the source now (looked up with every refresh: a selector's match may be another element, or one at last)
   private glNow: BackdropSource | null = null;
+  // Where backdrop-filter can't bend and no shader is asked for: the filter, as a CSS filter, over a copy of the page
+  // behind the glass, on a layer under the glass's own (mirror.ts)
+  private mirror: Mirror | null = null;
   // a source that couldn't be read, and what it showed then: not tried again until it shows something else
   private glFailed: { el: BackdropSource; as: string } | null = null;
   private unwatch: (() => void) | null = null;
@@ -163,6 +192,16 @@ export class Lens {
   private grid: MapGrid | null = null;
   // how far past the edge the rim samples the backdrop, px: the filters reach that far
   private reach = 0;
+  // bending a copy of the page, how far past the element the filter reaches: what each pass's own map reads past it,
+  // added up (see place()); and in WebKit, its own outsets for the filter, the most yet (see grewOutsets)
+  private outsets = 0;
+  private wkOutsets = 0;
+  // bending a copy of the page: the map's greys at each device pixel; the passes' own maps' key, and what those shown
+  // were drawn for (see bendExactly)
+  private greys: { key: string; greys: Greys } | null = null;
+  private exactKey = '';
+  private exactShown: { sized: string; passes: ChromiumPass[]; scales: number[] } | null = null;
+  private exactTimer = 0;
   private region = { x: 0, y: 0, w: 0, h: 0 };
   private mapKey = '';
   private lightKey = '';
@@ -227,8 +266,9 @@ export class Lens {
       this.structure = structure;
       this.build();
       // a shader's glass paints on a canvas behind the glass's layer, as glass with glass inside it paints on one
-      this.setLayered(this.nested || !!this.gl);
+      this.setLayered(this.nested || !!this.gl || !!this.mirror);
       if (this.gl && this.gl.canvas.parentElement !== this.el) this.el.prepend(this.gl.canvas);
+      if (this.mirror && this.mirror.clip.parentElement !== this.el) this.el.prepend(this.mirror.clip);
       this.measure();
       this.bindPointer();
       this.changed();
@@ -258,7 +298,12 @@ export class Lens {
 
   private setBackdrop(v: string) {
     this.wanted = v;
-    const css = this.batched ? 'none' : v;
+    let css = this.batched ? 'none' : v;
+    // where the compositor can't bend, the filter goes on the copy of the page behind the glass instead
+    if (this.mirror) {
+      this.mirror.setFilter(css);
+      css = 'none';
+    }
     if (this.paint.style.getPropertyValue('backdrop-filter') !== css) this.paint.style.setProperty('backdrop-filter', css);
   }
 
@@ -281,15 +326,32 @@ export class Lens {
    */
   setNested(on: boolean) {
     this.nested = on;
-    this.setLayered(on || !!this.gl);
+    this.setLayered(on || !!this.gl || !!this.mirror);
   }
 
   private nested = false;
 
-  /** The glass's own painting on a layer behind its content (see setNested), or on the element again. */
+  /**
+   * The glass's own painting on a layer behind its content (see setNested), or on the element again. A container's
+   * glass (an element of its own already) only moves its light onto a layer, over the copy of the page (mirror.ts).
+   */
   private setLayered(on: boolean) {
-    if (on === !!this.layer || this.shape) return;
-    const el = this.el, own = ['position', 'z-index', 'border-image', ...BACKGROUND];
+    if (on === !!this.layer) return;
+    const el = this.el;
+    if (this.shape) {
+      if (on) {
+        this.layer = document.createElement('div');
+        this.layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;margin:0;padding:0;';
+        el.append(this.layer);
+        el.style.removeProperty('background-image');
+      } else {
+        this.layer!.remove();
+        this.layer = null;
+      }
+      this.applyLight();
+      return;
+    }
+    const own = ['position', 'z-index', 'border-image', ...BACKGROUND];
     if (on) {
       const cs = getComputedStyle(el);
       for (const p of own) this.layerSaved[p] = el.style.getPropertyValue(p);
@@ -347,10 +409,10 @@ export class Lens {
    */
   batchSource(): { filters: SVGFilterElement[]; images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; margin: number; right: number; grid: MapGrid; mapMargin: number; key: { image: SVGFEImageElement; pixels: Pixels } | null } | null {
     const o = this.options;
-    if (!this.bends || this.gl || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
+    if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
     if (this.keyed() && (!this.key || !this.keyPixels)) return null;
     const map = this.maps[0];
-    if (!map.images[0].getAttribute('href') || !map.rimPx || !this.mapGrid) return null;
+    if (!map.tables || !map.images[0].getAttribute('href') || !map.rimPx || !this.mapGrid) return null;
     const first = this.pre ?? this.main;
     return {
       filters: this.pre ? [this.pre, this.main] : [this.main],
@@ -362,12 +424,17 @@ export class Lens {
     };
   }
 
+  /** Whether the glass bends. */
+  private bendsNow() {
+    const o = this.options;
+    return !blurOnly() && o.refraction > 0 && o.variant !== 'identity';
+  }
+
   /** What, in the options, decides which filter nodes there are. */
   private structureKey() {
     const o = this.options;
     const gl = !!this.glNow;
-    const bends = (supportsSvgBackdrop() || gl) && o.refraction > 0 && o.variant !== 'identity';
-    return [bends, gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
+    return [this.bendsNow(), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
   }
 
   /**
@@ -444,7 +511,7 @@ export class Lens {
       this.setBackdrop(o.variant === 'identity' || s <= 0 ? 'none' : this.cssBackdrop());
     } else {
       this.recolour();
-      this.blurNode?.setAttribute('stdDeviation', (this.frost() * s).toFixed(2));
+      this.frostTo(this.frost() * s);
       this.fillBlur?.setAttribute('stdDeviation', (MAC_FILL_SIGMA * s).toFixed(2));
       this.fillAlpha?.setAttribute('values', fillAlpha(s));
       this.mixNode?.setAttribute('k2', String(o.opacity));
@@ -467,8 +534,10 @@ export class Lens {
       const url = this.options.surface?.[i] ?? '';
       if (image.getAttribute('href') !== url) image.setAttribute('href', url);
     });
-    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4) });
-    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: +(-s / 2).toFixed(4) });
+    // (k4 nudged where a browser truncates: dom.ts, engine)
+    const nudge = engine().nudge;
+    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4), ...(nudge ? { k4: +nudge.toFixed(6) } : {}) });
+    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: nudge ? +(-s / 2 + nudge).toFixed(6) : +(-s / 2).toFixed(4) });
   }
 
   /** Whether there's macOS's key light. */
@@ -551,24 +620,38 @@ export class Lens {
     const o = this.options;
     this.pre?.remove();
     this.main?.remove();
-    this.pre = this.main = this.colour = this.blurNode = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+    this.blurNodes = [];
+    this.pre = this.main = this.colour = this.luma = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
     this.keyKey = '';
     this.maps = [];
     this.passes = [];
     this.fringeMaps = [];
-    this.reach = 0;
+    this.reach = this.outsets = this.wkOutsets = 0;
+    this.exactKey = '';
+    this.exactShown = null;
+    clearTimeout(this.exactTimer);
     this.mapKey = '';
     const source = this.glNow;
-    this.bends = (supportsSvgBackdrop() || !!source) && o.refraction > 0 && o.variant !== 'identity';
+    this.bends = this.bendsNow();
     if (!source || !this.bends) {
       this.gl?.destroy();
       this.gl = null;
       this.glMap = null;
     }
+    // where the compositor can't bend (dom.ts: engine), the filter bends a copy of the page (mirror.ts)
+    const mirrored = this.bends && !source && !engine().backdrop;
+    if (!mirrored && this.mirror) {
+      this.mirror.destroy();
+      this.mirror = null;
+    }
+    if (mirrored) this.mirror ??= new Mirror(this.el);
     const sigma = this.frost();
+    // (where a browser truncates what a convolution or an arithmetic composite works out, it's nudged to round as
+    // Chromium does: dom.ts, engine)
+    const rounded = (k: 'k4' | 'bias') => (engine().nudge ? { [k]: +engine().nudge.toFixed(6) } : {});
 
     if (!this.bends) {
-      // No bending: the frost and colour as CSS functions (also what browsers other than Chromium get).
+      // No bending: the frost and colour as CSS functions.
       this.filterCss = o.variant === 'identity' ? 'none' : this.cssBackdrop();
       this.setBackdrop(this.amount() > 0 ? this.filterCss : 'none');
       return;
@@ -576,8 +659,11 @@ export class Lens {
 
     const region = { filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', 'color-interpolation-filters': 'sRGB', x: 0, y: 0, width: 1, height: 1 };
     const fringe = o.chromAberration > 0;
-    const first = svgEl('filter', { ...region, id: fringe ? `${this.id}a` : this.id });
-    const second = fringe ? svgEl('filter', { ...region, id: this.id }) : first;
+    // with fringing, the backdrop is smoothed in a filter of its own for the passes to read, where that pays (dom.ts:
+    // engine)
+    const chain = fringe && engine().backdrop;
+    const first = svgEl('filter', { ...region, id: chain ? `${this.id}a` : this.id });
+    const second = chain ? svgEl('filter', { ...region, id: this.id }) : first;
 
     // The backdrop: smoothing or frost, liquidglass's micro-noise, and colour. The colour comes last: Skia folds a
     // colour matrix into the next node that samples once per pixel (the bend, the merge), but in front of a kernel that
@@ -587,13 +673,18 @@ export class Lens {
     // Frost of any amount is a Gaussian, so that a transition of it (to frost glass as it goes, say) never changes the
     // filter's structure, which costs a frame or more; none at all is the 3×3 smoothing.
     if (o.blurAmount > 0) {
-      this.blurNode = svgEl('feGaussianBlur', { in: src, stdDeviation: (sigma * this.amount()).toFixed(2), edgeMode: 'duplicate', result: 'smooth' });
-      first.append(this.blurNode);
+      // (WebKit's boxes are odd: a second node there makes up for it, see frostTo. Past the copy of the page, which
+      // ends where Chromium's backdrop does, Chromium's blur takes nothing, and WebKit's would carry the copy's edge on:
+      // there, no edge mode)
+      const edgeMode = mirrored ? 'none' : 'duplicate';
+      this.blurNodes = (engine().oddBlur ? ['smooth1', 'smooth'] : ['smooth']).map((result, i) => svgEl('feGaussianBlur', { in: i ? 'smooth1' : src, edgeMode, result }));
+      first.append(...this.blurNodes);
+      this.frostTo(sigma * this.amount());
       if (this.filled()) {
         // macOS's blur fill (regular glass): a wider blur of the backdrop, laid over the frost at 0.675 by darken in
         // the dark, lighten in the light (its glassBackground's inputBlurFill*). With the wider blur's alpha at that
         // opacity, one blend is the mix: (1 − a) × frost + a × min(frost, wide) (or max).
-        this.fillBlur = svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode: 'duplicate', result: 'wide0' });
+        this.fillBlur = svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode, result: 'wide0' });
         this.fillAlpha = svgEl('feColorMatrix', { in: 'wide0', type: 'matrix', values: fillAlpha(this.amount()), result: 'wide' });
         first.append(this.fillBlur, this.fillAlpha, svgEl('feBlend', { in: 'wide', in2: 'smooth', mode: this.host.env().dark ? 'darken' : 'lighten', result: 'filled' }));
         src = 'filled';
@@ -607,8 +698,10 @@ export class Lens {
       // which bent at the nearest pixel would be grain: the 3×3 binomial, σ ≈ 0.7 px). One pass either way (a Gaussian
       // takes two). Its edge is left transparent: duplicating it makes Skia draw the backdrop once more first, to clamp
       // it, every frame. The bend reads that far out only for a few corner pixels of glass without fringing, which
-      // change by 16/255 at most.
-      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
+      // change by 16/255 at most. (Firefox spaces a kernel's taps a CSS px apart, Chromium and WebKit a device pixel:
+      // bending a copy of the page, they're set a device pixel apart, which WebKit ignores.)
+      const unit: Record<string, number> = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
+      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), ...unit, ...rounded('bias'), edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
       src = 'smooth';
     }
     if (o.distortion > 0) {
@@ -622,39 +715,62 @@ export class Lens {
       src = 'grain';
     }
     const colourInto = (filter: SVGFilterElement, input: string) => {
-      this.colour = svgEl('feColorMatrix', { in: input, type: 'matrix', values: this.matrix().join(' '), result: 'coloured' });
+      this.colour = svgEl('feColorMatrix', { in: input, type: 'matrix', result: 'coloured' });
       filter.append(this.colour);
-      if (!this.capped()) return 'coloured';
-      // macOS keeps dark glass from getting bright, by the luma, keeping the hue: the colour matrix puts 0.5 + luma / 2
-      // in alpha (never so small that the colour, premultiplied by it, loses its precision), a table turns that into
-      // how much to dim, min(1, cap / luma), and laid over black the colour is multiplied by it. Skia folds the matrix
-      // and the table into one colour filter, drawn with the composite.
-      this.capNode = svgEl('feComponentTransfer', { in: 'coloured', result: 'dimmed' }, svgEl('feFuncA', { type: 'table', tableValues: this.capTable() }));
-      filter.append(this.capNode, svgEl('feFlood', { 'flood-color': '#000', 'flood-opacity': 1, result: 'black' }),
-        svgEl('feComposite', { in: 'dimmed', in2: 'black', operator: 'over', result: 'capped0' }),
+      if (this.capped()) {
+        // macOS keeps dark glass from getting bright, by the luma, keeping the hue: the colour matrix puts 0.5 + luma / 2
+        // in alpha (never so small that the colour, premultiplied by it, loses its precision), a table turns that into
+        // how much to dim, min(1, cap / luma), and laid over black the colour is multiplied by it. Skia folds the matrix
+        // and the table into one colour filter, drawn with the composite. Bending a copy of the page, the luma is a grey
+        // of its own, the table makes it the share kept, and the colour is multiplied by that, all opaque: Firefox holds
+        // a colour matrix's factors to 1/128 and the colour premultiplied by alpha to a byte, which on dark glass came
+        // out 1.7 levels bright.
+        if (mirrored) {
+          this.luma = svgEl('feColorMatrix', { in: input, type: 'matrix', result: 'luma' });
+          this.capNode = svgEl('feComponentTransfer', { in: 'luma', result: 'dimmed' }, ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table' })));
+          filter.append(this.luma, this.capNode, svgEl('feBlend', { in: 'coloured', in2: 'dimmed', mode: 'multiply', result: 'capped0' }));
+        } else {
+          this.capNode = svgEl('feComponentTransfer', { in: 'coloured', result: 'dimmed' }, svgEl('feFuncA', { type: 'table' }));
+          filter.append(this.capNode, svgEl('feFlood', { 'flood-color': '#000', 'flood-opacity': 1, result: 'black' }),
+            svgEl('feComposite', { in: 'dimmed', in2: 'black', operator: 'over', result: 'capped0' }));
+        }
         // where the backdrop is transparent (a transparent or vibrant window's), the glass stays so
-        svgEl('feComposite', { in: 'capped0', in2: 'SourceGraphic', operator: 'in', result: 'capped' }));
-      return 'capped';
+        filter.append(svgEl('feComposite', { in: 'capped0', in2: 'SourceGraphic', operator: 'in', result: 'capped' }));
+      }
+      this.applyColour();
+      return this.capped() ? 'capped' : 'coloured';
     };
     // macOS colours its glass after the fringe has moved the channels apart, so a colour that mixes them (saturation,
     // macOS's own matrix) widens the fringe: then the colour comes after the bend. Otherwise it's the same either way,
     // and here is cheaper.
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
-    // with fringing, filter 2 bends filter 1's output
-    if (fringe) src = 'SourceGraphic';
+    // chained, filter 2 bends filter 1's output
+    if (chain) src = 'SourceGraphic';
 
-    // The map: the image and its lookup tables, in the filter that bends.
-    const { images, nodes, tables, cover } = mapNodes('map0raw', 'map0', this.isFree() ? 3 : 2);
-    second.append(...nodes);
-    this.maps.push({ images, tables, cover, rimPx: 0, zero: { x: 0, y: 0 } });
+    // The map: the image and its lookup tables, in the filter that bends. Where the glass bends a copy of the page,
+    // each pass reads a map of its own instead, drawn for it, with a free shape's coverage in blue (see bendExactly).
+    if (mirrored) {
+      this.maps.push({ images: [], tables: null, cover: null, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+    } else {
+      const { images, nodes, tables, cover } = mapNodes('map0raw', 'map0', this.isFree() ? 3 : 2);
+      second.append(...nodes);
+      this.maps.push({ images, tables, cover, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+    }
 
     // a displacement, and its source moved by the quarter of its scale that the map's across channel starts from (see
-    // mapNodes), and by what its "no shift" reads as (zeroResidual)
+    // mapNodes), and by what its "no shift" reads as (zeroResidual); or, bending a copy of the page, its own map (R
+    // down, G across)
     const pass = (result: string, channel: number, map: string) => {
+      if (mirrored) {
+        const image = svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: `${result}map` });
+        const node = svgEl('feDisplacementMap', { in: src, in2: `${result}map`, xChannelSelector: 'G', yChannelSelector: 'R', result });
+        this.passes.push({ node, source: null, image, channel, map: 0, tiles: [], merge: null });
+        return [image, node];
+      }
       const source = svgEl('feOffset', { in: src, dx: 0, dy: 0, result: `${result}in` });
       const node = svgEl('feDisplacementMap', { in: `${result}in`, in2: map, xChannelSelector: 'A', yChannelSelector: 'R', result });
-      this.passes.push({ node, source, channel, map: 0 });
+      this.passes.push({ node, source, image: null, channel, map: 0, tiles: [], merge: null });
       return [source, node];
     };
     if (fringe) {
@@ -663,18 +779,21 @@ export class Lens {
       // two images). What macOS adds and takes off falls off from the rim as the lens's shift does, so red's and blue's
       // maps are the lens's, their down greys scaled (see applyStrength) from its down table's while it's opaque (scaled
       // once it's joined, under alpha, a byte of it would be up to two of the shift), and joined with its across.
-      this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: 'map0raw_y', type: 'matrix', values: downScale(1), result: `${m}_d` }));
+      if (!mirrored) this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: 'map0raw_y', type: 'matrix', values: downScale(1), result: `${m}_d` }));
       this.fringeMaps.forEach((n, i) => second.append(n, svgEl('feComposite', { in: n.getAttribute('result')!, in2: 'map0_a', operator: 'in', result: ['mapr', 'mapb'][i] })));
       ['r', 'g', 'b'].forEach((ch, k) => second.append(...pass(`${ch}0`, k, ['mapr', 'map0', 'mapb'][k]),
         svgEl('feColorMatrix', { in: `${ch}0`, type: 'matrix', values: KEEP[k], result: ch })));
-      second.append(svgEl('feComposite', { in: 'r', in2: 'g', operator: 'lighter', result: 'rg' }),
-        svgEl('feComposite', { in: 'rg', in2: 'b', operator: 'lighter', result: 'bent' }));
+      // (WebKit and Firefox have no lighter: there, the same sum as arithmetic)
+      const add: Record<string, string | number> = engine().backdrop ? { operator: 'lighter' } : { operator: 'arithmetic', k2: 1, k3: 1 };
+      second.append(svgEl('feComposite', { in: 'r', in2: 'g', ...add, result: 'rg' }),
+        svgEl('feComposite', { in: 'rg', in2: 'b', ...add, result: 'bent' }));
     } else {
       second.append(...pass('bent', 1, 'map0'));
     }
+    if (mirrored && this.isFree()) second.append(svgEl('feColorMatrix', { in: this.passes[0].image!.getAttribute('result')!, type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0', result: 'map0_cover' }));
     if (o.opacity < 1) {
       // less glass: a mix with the (smoothed, coloured) backdrop
-      this.mixNode = svgEl('feComposite', { in: 'bent', in2: src, operator: 'arithmetic', k2: o.opacity, k3: 1 - o.opacity, result: 'mixed' });
+      this.mixNode = svgEl('feComposite', { in: 'bent', in2: src, operator: 'arithmetic', k2: o.opacity, k3: 1 - o.opacity, ...rounded('k4'), result: 'mixed' });
       second.append(this.mixNode);
     }
     let out = this.mixNode ? 'mixed' : 'bent';
@@ -698,7 +817,7 @@ export class Lens {
       const image = svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: 'keylight' });
       const table = svgEl('feComponentTransfer', { in: out, result: 'keyd' },
         ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table', tableValues: this.keyTable().join(' ') })));
-      second.append(image, table, svgEl('feComposite', { in: 'keyd', in2: 'keylight', operator: 'arithmetic', k1: 1, result: 'keym' }),
+      second.append(image, table, svgEl('feComposite', { in: 'keyd', in2: 'keylight', operator: 'arithmetic', k1: 1, ...rounded('k4'), result: 'keym' }),
         svgEl('feComposite', { in: out, in2: 'keym', operator: 'arithmetic', k2: 1, k3: 1, result: 'keyed' }));
       this.key = { image, table };
       out = 'keyed';
@@ -711,7 +830,7 @@ export class Lens {
 
     if (source) {
       // the shader's glass: the nodes above stay out of the document
-      this.pre = fringe ? first : null;
+      this.pre = chain ? first : null;
       this.main = second;
       this.filterCss = 'none';
       this.gl ??= new GlGlass({
@@ -733,7 +852,7 @@ export class Lens {
       return;
     }
     const defs = filterDefs();
-    if (fringe) {
+    if (chain) {
       defs.append(first, second);
       this.pre = first;
       this.main = second;
@@ -821,11 +940,14 @@ export class Lens {
     return o.bevelMode === 4 && o.variant === 'regular' && this.host.env().dark;
   }
 
-  /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
-  private capTable() {
+  /**
+   * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+   * current strength.
+   */
+  private capTable(luma = false) {
     const cap = 1 + (this.maxLuma() - 1) * this.amount();
     return Array.from({ length: 33 }, (_, k) => {
-      const l = 2 * (k / 32) - 1;
+      const l = luma ? k / 32 : 2 * (k / 32) - 1;
       return +(l <= cap ? 1 : cap / l).toFixed(4);
     }).join(' ');
   }
@@ -839,6 +961,36 @@ export class Lens {
     // what it is in a window that isn't), which measures as a narrower one
     const focused = o.variant === 'regular' && env.active !== false ? 0.25 + 0.5 * Math.min(Math.max((s - 64) / 96, 0), 1) : 1;
     return sigma * macFrost(s, o.variant === 'clear', env.dark) * focused;
+  }
+
+  /**
+   * The frost's blur set to σ px, as Chromium blurs. In WebKit two nodes: two blurs (optics.ts, oddBlurs), or where its
+   * blur can't be as narrow as Chromium's, Chromium's Gaussian as a convolution across and one down (gaussianTaps); a
+   * node is swapped for the other kind where σ crosses over. True if it changed.
+   */
+  private frostTo(sigma: number) {
+    const dpr = devicePixelRatio || 1, webkit = this.blurNodes.length > 1;
+    const taps = webkit ? gaussianTaps(sigma * dpr) : null, sigmas = webkit ? oddBlurs(sigma, dpr) : [sigma];
+    let changed = false;
+    this.blurNodes = this.blurNodes.map((node, i) => {
+      const tag = taps ? 'feConvolveMatrix' : 'feGaussianBlur';
+      if (node.localName !== tag) {
+        // (WebKit truncates what a convolution works out: dom.ts, engine)
+        const next = svgEl(tag, { in: node.getAttribute('in')!, edgeMode: node.getAttribute('edgeMode')!, ...(taps ? { bias: +engine().nudge.toFixed(6) } : {}), result: node.getAttribute('result')! });
+        node.replaceWith(next);
+        node = next;
+        changed = true;
+      }
+      const attrs = taps ? { order: i ? `1 ${taps.length}` : `${taps.length} 1`, kernelMatrix: taps.join(' ') } : { stdDeviation: sigmas[i].toFixed(2) };
+      for (const [k, v] of Object.entries(attrs)) {
+        if (node.getAttribute(k) !== v) {
+          node.setAttribute(k, v);
+          changed = true;
+        }
+      }
+      return node;
+    });
+    return changed;
   }
 
   // ---------------------------------------------------------------- size, map and light
@@ -871,8 +1023,8 @@ export class Lens {
     if (o.bevelMode === 4) {
       if (!this.bends) this.setBackdrop(o.variant === 'identity' || this.amount() <= 0 ? 'none' : this.cssBackdrop());
       const set = (node: Element | null | undefined, k: string, v: string) => (node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0);
-      if (set(this.blurNode, 'stdDeviation', (this.frost() * this.amount()).toFixed(2)) + set(this.capNode?.firstElementChild, 'tableValues', this.capTable())
-        + set(this.colour, 'values', this.matrix().join(' '))) this.changed();
+      if (+this.frostTo(this.frost() * this.amount()) + +this.applyColour()) this.changed();
+      if (this.grewOutsets()) this.place();
     }
     // The map and light are drawn for the settled size; meanwhile the old ones stretch.
     clearTimeout(this.settleTimer);
@@ -895,6 +1047,23 @@ export class Lens {
     for (const map of this.maps) for (const image of map.images) setAttrs(image, { x: r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
     // An image's rectangle is also its region, which Chromium clips to the filter's before fitting the image in it:
     // the filter that draws the maps reaches past the element by the margin too.
+    if (!engine().backdrop) {
+      // Each pass's own map covers the element, a pixel per device pixel (bendExactly).
+      const dpr = devicePixelRatio || 1;
+      for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
+      // Outside Chromium a filter reads nothing past its region (WebKit clips its input there; Chromium reads on): it
+      // reaches past the element on every side as far as anything in it reads. A pass's map is read at twice its
+      // largest shift (reads.ts), so they're what the passes read past the element, added up; past that, the source is
+      // smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle only within the region.
+      // In WebKit it reaches up and to the left as far as WebKit's own outsets for the filter too (dom.ts, engine:
+      // `outsets`): Safari 26 draws what the filter reads from that far wherever the region starts.
+      this.grewOutsets();
+      const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6), from = Math.max(g, this.wkOutsets);
+      setAttrs(this.main!, { x: -from, y: -from, width: w + from + g, height: h + from + g });
+      this.mirror?.setSize(w, h, from, g);
+      return;
+    }
     if (this.options.bevelMode === 4) {
       // macOS's lens only samples inward: past the left, top and bottom the filters reach only as far as the map and
       // the frosts' tails do (2σ, at full strength, so a tween of it doesn't move the region); only to the right as far
@@ -913,6 +1082,18 @@ export class Lens {
     // right as far as the displacement reads its moved source.
     const top = Math.ceil(Math.max(m, -(r.y + rect.y)) - 1e-6), bottom = Math.ceil(Math.max(m, r.y + rect.y + rect.h - h) - 1e-6);
     setAttrs(this.main!, { x: -left, y: -top, width: w + left + Math.max(right, this.reach), height: h + top + bottom });
+  }
+
+  /**
+   * In WebKit, its own outsets for the filter as it is now (outsets.ts), kept if they're the most yet: the region then
+   * isn't moved again as the strength is tweened back. True if they grew (the region has to reach further).
+   */
+  private grewOutsets() {
+    if (!engine().outsets || !this.mirror || !this.main) return false;
+    const o = webkitOutsets(this.main.children);
+    if (o <= this.wkOutsets) return false;
+    this.wkOutsets = o;
+    return true;
   }
 
   /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
@@ -962,15 +1143,18 @@ export class Lens {
         + (this.shape ? `|${this.shape.key()}` : '') + (free ? `|${o.shape}|${o.path}|${o.pathBox}|${o.cornerRadius}` : '') + (grid ? `|${Object.values(grid).join(',')}` : '');
       if (key !== this.mapKey) {
         this.mapKey = key;
+        const exact = !!this.mirror;
         const entries = this.maps.map(() => {
-          const k = `${key}${this.gl ? '|gl' : ''}`;
+          const k = `${key}${this.gl ? '|gl' : exact ? '|exact' : ''}`;
           return mapCache.get(k) ?? remember(mapCache, k, (() => {
             // a path's edges are anywhere: its tables come from a plain box's straight edges
             const profile = free && o.shape === 'path' ? roundedRect(w, h, [0, 0, 0, 0]) : sub;
             const m = tableMap(sub, { refraction: 1, bevel: zR, dome: o.bevelMode === 1, rim: o.bevelMode === 2, minify: o.bevelMode === 3, mac, magnify: o.magnify }, scale, moving ? 64 : 256, profile, grid);
             // the shader reads the map's pixels and tables as they are; the filter, an image per channel
             const gl = this.gl ? { pixels: { width: m.width, height: m.height, data: m.data }, tableX: m.tableX, tableY: m.tableY, bias: m.bias, rimPx: m.rimPx } : undefined;
-            return { gl, urls: gl ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c)), rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(' ') } };
+            // (bending a copy of the page, the passes' own maps are worked out from its pixels)
+            const urls = gl || exact ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c));
+            return { gl, urls, pixels: exact ? m : undefined, rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(' ') } };
           })());
         });
         const maps = this.maps;
@@ -979,11 +1163,15 @@ export class Lens {
           this.glMap = entries[0].gl ?? null;
           entries.forEach((e, i) => {
             if (e.urls.length) maps[i].images.forEach((image, c) => image.setAttribute('href', e.urls[c]));
-            maps[i].tables[0].children[0].setAttribute('tableValues', e.tables.across);
-            for (const f of maps[i].tables[1].children) f.setAttribute('tableValues', e.tables.down);
+            const tables = maps[i].tables;
+            if (tables) {
+              tables[0].children[0].setAttribute('tableValues', e.tables.across);
+              for (const f of tables[1].children) f.setAttribute('tableValues', e.tables.down);
+            }
             maps[i].cover?.children[0].setAttribute('tableValues', e.tables.cover);
             maps[i].rimPx = e.rimPx;
             maps[i].zero = zeroResidual(e.tables.across);
+            maps[i].source = e.pixels ? { pixels: e.pixels, across: tableBytes(e.tables.across), down: tableBytes(e.tables.down), cover: free ? tableBytes(e.tables.cover, false) : null } : null;
           });
           this.margin = entries[0].margin;
           this.mapRect = entries[0].rect;
@@ -1094,7 +1282,7 @@ export class Lens {
     const image = (url: string, empty: string) => (s >= 1 ? `url(${url})` : `-webkit-cross-fade(url(${empty}), url(${url}), ${+(s * 100).toFixed(2)}%)`);
     if (light?.field) {
       const b = light.box!, at = `${b.x}px ${b.y}px`, size = `${b.w}px ${b.h}px`;
-      for (const [el, url] of [[this.el, light.url], [this.shape!.shadowEl, light.shadow!]] as const) {
+      for (const [el, url] of [[this.paint, light.url], [this.shape!.shadowEl, light.shadow!]] as const) {
         Object.assign(el.style, { backgroundImage: image(url, light.empty), backgroundPosition: at, backgroundSize: size, backgroundRepeat: 'no-repeat' });
       }
       Object.assign(this.el.style, { maskImage: `url(${light.mask})`, maskPosition: at, maskSize: size, maskRepeat: 'no-repeat' });
@@ -1120,31 +1308,138 @@ export class Lens {
   private applyStrength() {
     this.changed();
     const full = Math.max(this.bulge, 1) * this.options.refraction, k = full * this.amount() * Math.min(this.bulge, 1);
-    const shares = this.shares(full);
-    let most = 0;
+    const shares = this.shares(full), fringe = this.passes.length > 1;
+    let most = 0, outsets = 0;
+    const chromium: ChromiumPass[] = [];
     // A pass has one scale, but red and blue are bent by different shares across and down (1 − δ and 1 + δ, and the
     // other way round): each is bent by its share across and reads down from a map of its own, where it's scaled to its
     // share down. Red's down is scaled up, to twice at most (its range is ±¼ about ½): past that, a fringe of over a
     // third of the lens's shift, red is bent by half its share down and its across overstated.
     for (const { node, source, channel, map } of this.passes) {
       const { x, y } = shares[channel], share = channel === 0 ? Math.max(x, y / 2) : x;
-      if (channel !== 1 && this.fringeMaps.length) this.fringeMaps[channel / 2].setAttribute('values', downScale(share ? y / share : 1));
+      const down = channel !== 1 && fringe ? (share ? y / share : 1) : 1;
+      if (channel !== 1 && this.fringeMaps.length) this.fringeMaps[channel / 2].setAttribute('values', downScale(down));
       // the map's channels span half their range (see mapNodes): the scale is twice what it would be
       const rim = 4 * (this.maps[map]?.rimPx ?? 0) * share, scale = +(rim * k).toFixed(3);
       // (and by what the map's "no shift" reads as, past ½: see zeroResidual)
       const zero = this.maps[map]?.zero ?? { x: 0, y: 0 };
-      node.setAttribute('scale', String(scale));
-      source.setAttribute('dx', String(+(scale * (0.25 + zero.x)).toFixed(3)));
-      source.setAttribute('dy', String(+(scale * zero.y).toFixed(3)));
+      const dx = +(scale * (0.25 + zero.x)).toFixed(3), dy = +(scale * zero.y).toFixed(3);
+      chromium.push({ scale, dx, dy, down });
+      if (source) {
+        node.setAttribute('scale', String(scale));
+        // (Chromium moves an image by a whole device pixel, the nearest; WebKit resamples it between two, which over
+        // text is 0.6 levels: outside Chromium, the move is to the nearest device pixel)
+        const at = engine().backdrop ? (v: number) => v : (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+        source.setAttribute('dx', String(at(dx)));
+        source.setAttribute('dy', String(at(dy)));
+      }
       // its source is read from up to half the scale to the right: the filters reach that far, for the glass at full
-      // strength (so they aren't reset while the strength is tweened, which costs a frame each time)
+      // strength (so they aren't reset while the strength is tweened, which costs a frame each time); bending a copy of
+      // the page, a pass's own map reads a quarter of it either way (red's down, up to twice that)
       most = Math.max(most, Math.abs(rim * full) / 2);
+      outsets += (Math.abs(rim * full) / 4) * Math.max(1, down) + 2;
     }
+    if (this.mirror) this.bendExactly(chromium);
     const reach = Math.ceil((most + 1) / 4) * 4;
-    if (reach > this.reach) {
-      this.reach = reach;
+    outsets = Math.ceil(outsets / 4) * 4;
+    if (reach > this.reach || outsets > this.outsets || this.grewOutsets()) {
+      this.reach = Math.max(reach, this.reach);
+      this.outsets = Math.max(outsets, this.outsets);
       this.place();
     }
+  }
+
+  /**
+   * Bending a copy of the page, each pass reads a map of its own, which says where each of the element's device pixels
+   * reads: where Chromium's pass reads (reads.ts). A map is worked out for the scales it's drawn for, so while they
+   * change (a tween of the strength) the last maps are read at scales changed as theirs have (now and then a pixel off),
+   * and new ones are drawn once the scales have held for SETTLE ms.
+   */
+  private bendExactly(chromium: ChromiumPass[]) {
+    if (!this.maps[0]?.source || !this.passes.length) return;
+    const sized = `${this.mapKey}|${this.w}|${this.h}|${devicePixelRatio || 1}`;
+    const key = `${sized}|${chromium.map((p) => [p.scale, p.dx, p.dy, p.down].join(',')).join(';')}`;
+    if (key === this.exactKey) return;
+    this.exactKey = key;
+    clearTimeout(this.exactTimer);
+    const shown = this.exactShown, dpr = devicePixelRatio || 1;
+    if (!shown || shown.sized !== sized || shown.passes.some((p) => !p.scale)) return this.drawExactly(key, chromium);
+    this.passes.forEach((p, i) => {
+      const k = chromium[i].scale / (shown.passes[i].scale || 1), scale = String(+((shown.scales[i] * k) / dpr).toFixed(4));
+      p.node.setAttribute('scale', scale);
+      // (a tile's source moves as its middle shift does, by whole device px)
+      for (const t of p.tiles) {
+        setAttrs(t.offset, { dx: -Math.round(t.dx * k) / dpr, dy: -Math.round(t.dy * k) / dpr });
+        t.node.setAttribute('scale', scale);
+      }
+    });
+    this.exactTimer = window.setTimeout(() => this.drawExactly(key, chromium), SETTLE);
+  }
+
+  /**
+   * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+   * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+   * the pass's place. One tile about no shift is the pass's own displacement.
+   */
+  private tile(p: Pass, tiles: Tile[], scale: number, dpr: number) {
+    const s = String(+(scale / dpr).toFixed(4)), result = p.node.getAttribute('result')!;
+    const old = p.tiles;
+    if (tiles.length === 1 && !tiles[0].dx && !tiles[0].dy) {
+      if (p.merge) p.merge.replaceWith(p.node);
+      p.merge = null;
+    } else {
+      const reach = scale / 2 / dpr;
+      p.tiles = tiles.map((t, k) => {
+        const rect = { x: t.x / dpr, y: t.y / dpr, width: t.w / dpr, height: t.h / dpr };
+        const offset = svgEl('feOffset', { in: p.node.getAttribute('in')!, dx: -t.dx / dpr, dy: -t.dy / dpr, x: rect.x - reach, y: rect.y - reach, width: rect.width + 2 * reach, height: rect.height + 2 * reach, result: `${result}t${k}in` });
+        const node = svgEl('feDisplacementMap', { in: `${result}t${k}in`, in2: p.node.getAttribute('in2')!, xChannelSelector: 'G', yChannelSelector: 'R', scale: s, ...rect, result: `${result}t${k}` });
+        return { offset, node, dx: t.dx, dy: t.dy };
+      });
+      const merge = svgEl('feMerge', { result }, ...p.tiles.map((_, k) => svgEl('feMergeNode', { in: `${result}t${k}` })));
+      (p.merge ?? p.node).replaceWith(...p.tiles.flatMap((t) => [t.offset, t.node]), merge);
+      p.merge = merge;
+    }
+    if (!p.merge) p.tiles = [];
+    for (const t of old) {
+      t.offset.remove();
+      t.node.remove();
+    }
+    p.node.setAttribute('scale', s);
+  }
+
+  private drawExactly(key: string, chromium: ChromiumPass[]) {
+    const source = this.maps[0]?.source;
+    if (!source) return;
+    const { w, h } = this, dpr = devicePixelRatio || 1, sized = `${this.mapKey}|${w}|${h}|${dpr}`;
+    if (this.greys?.key !== sized) {
+      // the map's greys at each device pixel, where place() puts its image
+      const r = this.region.w ? this.region : { x: 0, y: 0, w, h }, m = this.margin;
+      const rect = this.mapRect ?? { x: -m, y: -m, w: r.w + 2 * m, h: r.h + 2 * m };
+      const greys = stretchMap(source.pixels, { x: r.x + rect.x, y: r.y + rect.y, w: rect.w, h: rect.h }, w, h, dpr, !!source.cover);
+      // (a free shape's coverage as its table has it)
+      if (greys.cover && source.cover) for (let p = 0; p < greys.cover.length; p++) greys.cover[p] = source.cover[greys.cover[p]];
+      this.greys = { key: sized, greys };
+    }
+    const g = this.greys.greys, read = engine().read;
+    let drawn = exactCache.get(key);
+    if (!drawn) {
+      drawn = chromium.map((p) => {
+        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover, engine().cuts);
+        return { url: toDataURL(made.pixels), scale: made.scale, tiles: made.tiles };
+      });
+      if (exactCache.size >= 16) exactCache.delete(exactCache.keys().next().value!);
+      exactCache.set(key, drawn);
+    }
+    const passes = this.passes, maps = drawn;
+    void Promise.all(maps.map((d) => predecode(d.url))).then(() => {
+      if (this.exactKey !== key || this.passes !== passes) return;
+      passes.forEach((p, i) => {
+        p.image?.setAttribute('href', maps[i].url);
+        this.tile(p, maps[i].tiles, maps[i].scale, dpr);
+      });
+      this.exactShown = { sized, passes: chromium, scales: maps.map((d) => d.scale) };
+      if (this.grewOutsets()) this.place();
+    });
   }
 
   /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
@@ -1208,9 +1503,34 @@ export class Lens {
   }
 
   private recolour() {
-    this.colour?.setAttribute('values', this.matrix().join(' '));
-    this.capNode?.firstElementChild?.setAttribute('tableValues', this.capTable());
+    this.applyColour();
     this.changed();
+  }
+
+  /**
+   * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+   * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+   */
+  private applyColour() {
+    let changed = false;
+    const set = (node: Element | null | undefined, k: string, v: string) => {
+      if (node && node.getAttribute(k) !== v) {
+        node.setAttribute(k, v);
+        changed = true;
+      }
+    };
+    const m = this.matrix();
+    if (this.luma) {
+      const row = [2 * m[15], 2 * m[16], 2 * m[17], 0, 2 * m[19] - 1].map((v) => +v.toFixed(4));
+      set(this.colour, 'values', [...m.slice(0, 15), 0, 0, 0, 1, 0].join(' '));
+      set(this.luma, 'values', [...row, ...row, ...row, 0, 0, 0, 1, 0].join(' '));
+      const table = this.capTable(true);
+      this.capNode?.childNodes.forEach((f) => set(f as Element, 'tableValues', table));
+    } else {
+      set(this.colour, 'values', m.join(' '));
+      set(this.capNode?.firstElementChild, 'tableValues', this.capTable());
+    }
+    return changed;
   }
 
   private bindPointer() {
@@ -1310,6 +1630,8 @@ export class Lens {
     this.unwatch = null;
     this.gl?.destroy();
     this.gl = null;
+    this.mirror?.destroy();
+    this.mirror = null;
     this.setNested(false);
     clearTimeout(this.settleTimer);
     cancelAnimationFrame(this.tween);
