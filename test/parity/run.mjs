@@ -9,8 +9,8 @@
 // Chrome's than its floor plus TOLERANCE, in every measure. The registration overlay's form, inside its glass, is
 // typed into and clicked in every browser, and the page must have seen both.
 //
-// On a Mac only (Safari). Firefox runs in a window, captured by the window server, which needs Screen Recording
-// permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
+// On a Mac only (Safari). Safari's and Firefox's windows are captured by the window server, which needs Screen
+// Recording permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
 //
 //   pnpm test:parity                     every case in Chrome, Safari and Firefox
 //   pnpm test:parity --self-check        Safari and Firefox bend half as much again; fails unless every case catches it
@@ -241,7 +241,7 @@ rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 const started = Date.now();
 const results = [];
-// Safari and Firefox draw at their display's device pixel ratio (Firefox's pictures come from the window server);
+// Safari and Firefox draw at their display's device pixel ratio (their pictures come from the window server);
 // Chrome, at each
 for (const name of compared) for (const dpr of name === 'chrome' ? DPRS : [undefined]) results.push(await inBrowser(name, dpr));
 server.close();

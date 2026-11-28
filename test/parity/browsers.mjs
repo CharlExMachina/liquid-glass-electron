@@ -133,12 +133,27 @@ async function chrome({ width, height, dpr }) {
   };
 }
 
-/** A window of these processes, the largest at the normal level (a browser's own window): its number and bounds in points. */
-function windowOf(processes) {
+/**
+ * What the window server shows of a browser's viewport, in sRGB: the window of `processes` that holds the viewport's
+ * top left corner (`at`, an expression giving it in screen points), captured, and the viewport cut out of it. Safari's
+ * and Firefox's own screenshots aren't what they show (see their drivers).
+ */
+async function windowShot(name, processes, evaluate, at, file) {
+  const [x, y, w, h, d] = JSON.parse(await evaluate(`JSON.stringify([...${at}, innerWidth, innerHeight, devicePixelRatio])`));
   const jxa = `ObjC.import('CoreGraphics'); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(0, 0)))
     .filter((w) => ${JSON.stringify(processes)}.includes(w.kCGWindowOwnerPID) && w.kCGWindowLayer === 0).map((w) => [w.kCGWindowNumber, w.kCGWindowBounds]))`;
-  const windows = JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', jxa], { encoding: 'utf8', timeout: TOOL_MS }));
-  return windows.sort((a, b) => b[1].Width * b[1].Height - a[1].Width * a[1].Height)[0];
+  const [id, bounds] = JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', jxa], { encoding: 'utf8', timeout: TOOL_MS }))
+    .filter(([, b]) => x >= b.X && y >= b.Y && x < b.X + b.Width && y < b.Y + b.Height)
+    .sort((a, b) => b[1].Width * b[1].Height - a[1].Width * a[1].Height)[0] ?? [];
+  if (!id) throw new Error(`${name}'s window isn't on screen`);
+  try {
+    execFileSync('screencapture', ['-x', '-o', `-l${id}`, file], { stdio: 'pipe', timeout: TOOL_MS });
+  } catch (e) {
+    throw new Error(`screencapture couldn't take ${name}'s window (does this terminal have Screen Recording permission?): ${e.code === 'ETIMEDOUT' ? `no picture within ${TOOL_MS / 1000} s` : e.stderr}`);
+  }
+  const img = toSrgb(decodePng(readFileSync(file))), k = img.width / bounds.Width;
+  if (Math.abs(k - d) > 0.01) throw new Error(`${name}'s window was captured at ${k}×, its page drawn at ${d}×`);
+  return crop(img, Math.round((x - bounds.X) * k), Math.round((y - bounds.Y) * k), Math.round(w * d), Math.round(h * d));
 }
 
 async function firefox({ width, height }) {
@@ -173,20 +188,7 @@ async function firefox({ width, height }) {
     name: 'firefox', version: `Firefox/${capabilities.browserVersion}`, dpr: Number(await evaluate('String(devicePixelRatio)')),
     navigate: (url) => bidi.send('browsingContext.navigate', { context, url, wait: 'complete' }),
     evaluate,
-    async screenshot() {
-      const [x, y, w, h, d] = JSON.parse(await evaluate('JSON.stringify([mozInnerScreenX, mozInnerScreenY, innerWidth, innerHeight, devicePixelRatio])'));
-      const found = windowOf(pids(dir));
-      if (!found) throw new Error("Firefox's window isn't on screen");
-      const [id, bounds] = found;
-      try {
-        execFileSync('screencapture', ['-x', '-o', `-l${id}`, shot], { stdio: 'pipe', timeout: TOOL_MS });
-      } catch (e) {
-        throw new Error(`screencapture couldn't take Firefox's window (does this terminal have Screen Recording permission?): ${e.code === 'ETIMEDOUT' ? `no picture within ${TOOL_MS / 1000} s` : e.stderr}`);
-      }
-      const img = toSrgb(decodePng(readFileSync(shot))), k = img.width / bounds.Width;
-      if (Math.abs(k - d) > 0.01) throw new Error(`Firefox's window was captured at ${k}×, its page drawn at ${d}×`);
-      return crop(img, Math.round((x - bounds.X) * k), Math.round((y - bounds.Y) * k), Math.round(w * d), Math.round(h * d));
-    },
+    screenshot: () => windowShot('Firefox', pids(dir), evaluate, '[mozInnerScreenX, mozInnerScreenY]', shot),
     click: (x, y) => bidi.send('input.performActions', { context, actions: [press(x, y)] }),
     type: (text) => bidi.send('input.performActions', { context, actions: [keys(text)] }),
     async close() {
@@ -230,9 +232,11 @@ async function safari({ width, height }) {
   }
   const s = `/session/${created.sessionId}`;
   const evaluate = (expression) => call('POST', `${s}/execute/sync`, { script: `return ${expression}`, args: [] });
+  const dir = mkdtempSync(join(tmpdir(), 'parity-safari-'));
   const close = async () => {
     await call('DELETE', s).catch(() => {});
     child.kill();
+    rmSync(dir, { recursive: true, force: true });
   };
   // the window, with Safari's toolbar, around a viewport at least the size asked for
   await call('POST', `${s}/window/rect`, { x: 0, y: 0, width: width + 100, height: height + 200 });
@@ -250,10 +254,12 @@ async function safari({ width, height }) {
     name: 'safari', version: `Safari/${created.capabilities.browserVersion}`, dpr,
     navigate: (url) => call('POST', `${s}/url`, { url }),
     evaluate,
-    // (in the display's colour space: Display P3 on a P3 display)
+    // From the window server: on the GitHub runner, WebDriver's Take Screenshot came back white over a page that was
+    // loaded and took input. The automation Safari is a process of its own (--automation); its viewport's corner is
+    // below its toolbar
     async screenshot() {
       await front();
-      return toSrgb(decodePng(Buffer.from(await call('GET', `${s}/screenshot`), 'base64')));
+      return windowShot('Safari', pids('MacOS/Safari .*--automation'), evaluate, '[screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight]', join(dir, 'shot.png'));
     },
     async click(x, y) {
       await front();

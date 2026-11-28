@@ -591,8 +591,9 @@ without glass is (what the engines already differ by, on text and images), plus 
 `test/parity/run.mjs`). The registration overlay's form, inside its glass, is typed into and clicked in each browser,
 and the page must see both. A browser that can't start fails it. `--self-check` bends the glass half as much again in
 Safari and Firefox, and fails unless every case catches it. Safari needs "Allow remote automation" in its Developer
-settings (or `sudo safaridriver --enable`); Firefox runs in a window captured by the window server (its WebDriver
-screenshots leave out backdrop filters), which needs Screen Recording permission for the terminal. What each browser
+settings (or `sudo safaridriver --enable`). Safari's and Firefox's windows are captured by the window server, which
+needs Screen Recording permission for the terminal: Firefox's WebDriver screenshots leave out backdrop filters, and
+Safari's came back white on GitHub's runner. What each browser
 drew, the differences and `summary.md` are in `test/parity/out/` (in CI, the run's artifact).
 
 `pnpm test:native` draws each case of `test/native/cases.js` with this library and compares it with SwiftUI's
