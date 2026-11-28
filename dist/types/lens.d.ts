@@ -51,7 +51,6 @@ export declare class Lens {
     private lightUrl;
     private passes;
     private fringeMaps;
-    private stash;
     private bends;
     private gl;
     private glMap;

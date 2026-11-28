@@ -142,7 +142,6 @@ export class Lens {
   private passes: { node: SVGFEDisplacementMapElement; source: SVGFEOffsetElement; channel: number; map: number }[] = [];
   // with fringing, red's and blue's maps (see applyStrength)
   private fringeMaps: SVGFEColorMatrixElement[] = [];
-  private stash = false;
   private bends = false;
   // Where backdrop-filter can't bend (Safari, Firefox) and the page names what's behind the glass
   // (GlassOptions.backdropSource): a shader draws the glass on a canvas behind the glass's layer (webgl.ts). The
@@ -577,17 +576,19 @@ export class Lens {
     const sigma = this.frost();
 
     if (!this.bends) {
-      // No bending: the frost and colour as CSS functions (also what browsers other than Chromium get).
+      // No bending: the frost and colour as CSS functions.
       this.filterCss = o.variant === 'identity' ? 'none' : this.cssBackdrop();
       this.setBackdrop(this.amount() > 0 ? this.filterCss : 'none');
       return;
     }
 
     const region = { filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', 'color-interpolation-filters': 'sRGB', x: 0, y: 0, width: 1, height: 1 };
-    const fringe = o.chromAberration > 0;
-    this.stash = fringe;
-    const first = svgEl('filter', { ...region, id: fringe ? `${this.id}a` : this.id });
-    const second = fringe ? svgEl('filter', { ...region, id: this.id }) : first;
+    // (WebKit can't add up the fringe's three bends, dom.ts: engine; there the glass is bent as its green is)
+    const fringe = o.chromAberration > 0 && engine().bentSecond;
+    // with fringing, the map is drawn in a filter of its own for the passes to read, where that pays (dom.ts: engine)
+    const stash = fringe && engine().stash;
+    const first = svgEl('filter', { ...region, id: stash ? `${this.id}a` : this.id });
+    const second = stash ? svgEl('filter', { ...region, id: this.id }) : first;
 
     // The backdrop: smoothing or frost, liquidglass's micro-noise, and colour. The colour comes last: Skia folds a
     // colour matrix into the next node that samples once per pixel (the bend, the merge), but in front of a kernel that
@@ -652,20 +653,20 @@ export class Lens {
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
 
-    // The map: the image and its lookup tables; with fringing, beside the element in filter 1's output, which
-    // filter 2 reads from there.
+    // The map: the image and its lookup tables; stashed, beside the element in filter 1's output, which filter 2 reads
+    // from there.
     const mergeNodes = [svgEl('feMergeNode', { in: src })];
-    const { images, nodes, tables, cover } = mapNodes('map0raw', fringe ? 'side0' : 'map0', this.isFree() ? 3 : 2, fringe);
+    const { images, nodes, tables, cover } = mapNodes('map0raw', stash ? 'side0' : 'map0', this.isFree() ? 3 : 2, stash);
     first.append(...nodes);
     let shifts: SVGFEOffsetElement[] = [];
-    if (fringe) {
+    if (stash) {
       images.forEach((_, c) => mergeNodes.push(svgEl('feMergeNode', { in: `side0_${c}` })));
       const stashed = stashNodes('map0', images.length as 2 | 3);
       shifts = stashed.shifts;
       second.append(...stashed.nodes);
     }
     this.maps.push({ images, tables, cover, shifts, rimPx: 0, zero: { x: 0, y: 0 } });
-    if (fringe) {
+    if (stash) {
       first.append(svgEl('feMerge', {}, ...mergeNodes));
       src = 'SourceGraphic';
     }
@@ -682,14 +683,17 @@ export class Lens {
       // macOS's fringe (see FRINGE): each channel is bent by its own amount along the lens's shift, blue the furthest
       // across and red the furthest down, then they're added up (an additive blend, the cheapest way Chromium has to add
       // two images). What macOS adds and takes off falls off from the rim as the lens's shift does, so red's and blue's
-      // maps are the lens's, their down greys scaled (see applyStrength) from the stashed one while it's opaque (scaled
-      // once it's joined, under alpha, a byte of it would be up to two of the shift), and joined with its across.
-      this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: 'map0s1', type: 'matrix', values: downScale(1), result: `${m}_d` }));
+      // maps are the lens's, their down greys scaled (see applyStrength) from its down table's (or the stashed one) while
+      // it's opaque (scaled once it's joined, under alpha, a byte of it would be up to two of the shift), and joined
+      // with its across.
+      this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: stash ? 'map0s1' : 'map0raw_y', type: 'matrix', values: downScale(1), result: `${m}_d` }));
       this.fringeMaps.forEach((n, i) => second.append(n, svgEl('feComposite', { in: n.getAttribute('result')!, in2: 'map0_a', operator: 'in', result: ['mapr', 'mapb'][i] })));
       ['r', 'g', 'b'].forEach((ch, k) => second.append(...pass(`${ch}0`, k, ['mapr', 'map0', 'mapb'][k]),
         svgEl('feColorMatrix', { in: `${ch}0`, type: 'matrix', values: KEEP[k], result: ch })));
-      second.append(svgEl('feComposite', { in: 'r', in2: 'g', operator: 'lighter', result: 'rg' }),
-        svgEl('feComposite', { in: 'rg', in2: 'b', operator: 'lighter', result: 'bent' }));
+      // (WebKit and Firefox have no lighter: there, the same sum as arithmetic)
+      const add: Record<string, string | number> = engine().backdrop ? { operator: 'lighter' } : { operator: 'arithmetic', k2: 1, k3: 1 };
+      second.append(svgEl('feComposite', { in: 'r', in2: 'g', ...add, result: 'rg' }),
+        svgEl('feComposite', { in: 'rg', in2: 'b', ...add, result: 'bent' }));
     } else {
       second.append(...pass('bent', 1, 'map0'));
     }
@@ -707,7 +711,8 @@ export class Lens {
       const images = (['gain', 'offset'] as const).map((result, i) => svgEl('feImage', { href: o.surface![i], preserveAspectRatio: 'none', result })) as [SVGFEImageElement, SVGFEImageElement];
       const gain = svgEl('feComposite', { in: out, in2: 'gain', operator: 'arithmetic', result: 'gained' });
       const offset = svgEl('feComposite', { in: 'gained', in2: 'offset', operator: 'arithmetic', result: 'surfaced0' });
-      second.append(images[0], gain, images[1], offset, svgEl('feComposite', { in: 'surfaced0', in2: out, operator: 'in', result: 'surfaced' }));
+      // (clipped by the backdrop where the bent glass can't be a second input: it's as transparent where that is)
+      second.append(images[0], gain, images[1], offset, svgEl('feComposite', { in: 'surfaced0', in2: engine().bentSecond ? out : 'SourceGraphic', operator: 'in', result: 'surfaced' }));
       this.surface = { images, gain, offset };
       this.applySurface();
       out = 'surfaced';
@@ -717,7 +722,8 @@ export class Lens {
       // the glass's colour), added to it. Where the backdrop is transparent the table's colour is too, and nothing's
       // added. The image is a grey, as the maps are (colour management would mix a colour's channels).
       const image = svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: 'keylight' });
-      const table = svgEl('feComponentTransfer', { in: out, result: 'keyd' },
+      // (where the bent glass can't be a second input, its level is the coloured backdrop's, before it's bent)
+      const table = svgEl('feComponentTransfer', { in: engine().bentSecond ? out : src, result: 'keyd' },
         ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table', tableValues: this.keyTable().join(' ') })));
       second.append(image, table, svgEl('feComposite', { in: 'keyd', in2: 'keylight', operator: 'arithmetic', k1: 1, result: 'keym' }),
         svgEl('feComposite', { in: out, in2: 'keym', operator: 'arithmetic', k2: 1, k3: 1, result: 'keyed' }));
@@ -732,7 +738,7 @@ export class Lens {
 
     if (source) {
       // the shader's glass: the nodes above stay out of the document
-      this.pre = fringe ? first : null;
+      this.pre = stash ? first : null;
       this.main = second;
       this.filterCss = 'none';
       this.gl ??= new GlGlass({
@@ -754,7 +760,7 @@ export class Lens {
       return;
     }
     const defs = filterDefs();
-    if (fringe) {
+    if (stash) {
       defs.append(first, second);
       this.pre = first;
       this.main = second;
@@ -931,6 +937,17 @@ export class Lens {
     }));
     // An image's rectangle is also its region, which Chromium clips to the filter's before fitting the image in it:
     // the filter that draws the maps reaches past the element by the margin too.
+    if (!engine().stash) {
+      // Outside Chromium a filter reads nothing past its region (WebKit clips its input there; Chromium reads on): it
+      // reaches past the element on every side as far as anything in it reads. WebKit's displacement reads its source
+      // half its scale (the reach) away on every side, the source is the backdrop moved by a quarter of the scale (half
+      // the reach), which is smoothed or frosted (3σ, at full strength): with less, bevelMode 2's glass, say, is 19.7
+      // levels off in WebKit, and 1.9 with this or anything more.
+      const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+      const g = Math.ceil(Math.max(e, 1.5 * this.reach + 3 * sigma) - 1e-6);
+      setAttrs(this.main!, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
+      return;
+    }
     if (this.options.bevelMode === 4 && !stashed) {
       // macOS's lens only samples inward: past the left, top and bottom the filter reaches only as far as the map and
       // the frosts' tails do (2σ, at full strength, so a tween of it doesn't move the region); only to the right as far
@@ -1162,8 +1179,11 @@ export class Lens {
       // (and by what the map's "no shift" reads as, past ½: see zeroResidual)
       const zero = this.maps[map]?.zero ?? { x: 0, y: 0 };
       node.setAttribute('scale', String(scale));
-      source.setAttribute('dx', String(+(scale * (0.25 + zero.x)).toFixed(3)));
-      source.setAttribute('dy', String(+(scale * zero.y).toFixed(3)));
+      // (Chromium moves an image by a whole device pixel, the nearest; WebKit resamples it between two, which over text
+      // is 0.6 levels: outside Chromium, the move is to the nearest device pixel)
+      const at = engine().stash ? (v: number) => +v.toFixed(3) : (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+      source.setAttribute('dx', String(at(scale * (0.25 + zero.x))));
+      source.setAttribute('dy', String(at(scale * zero.y)));
       // its source is read from up to half the scale to the right: the filters reach that far, for the glass at full
       // strength (so they aren't reset while the strength is tweened, which costs a frame each time)
       most = Math.max(most, Math.abs(rim * full) / 2);

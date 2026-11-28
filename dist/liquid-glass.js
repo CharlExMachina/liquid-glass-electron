@@ -409,8 +409,9 @@ function installStyles() {
 var detected = null;
 function engine() {
   if (detected) return detected;
-  const backdrop = chromium() && !globalThis.LIQUID_GLASS_MIRROR;
-  return detected = { backdrop, stash: backdrop };
+  const ua = typeof navigator === "undefined" ? "" : navigator.userAgent, isChromium = chromium();
+  const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
+  return detected = { backdrop, stash: backdrop, bentSecond: isChromium || !/AppleWebKit\//.test(ua) };
 }
 function chromium() {
   if (typeof navigator === "undefined") return false;
@@ -1930,7 +1931,6 @@ var Lens = class {
   passes = [];
   // with fringing, red's and blue's maps (see applyStrength)
   fringeMaps = [];
-  stash = false;
   bends = false;
   // Where backdrop-filter can't bend (Safari, Firefox) and the page names what's behind the glass
   // (GlassOptions.backdropSource): a shader draws the glass on a canvas behind the glass's layer (webgl.ts). The
@@ -2327,10 +2327,10 @@ var Lens = class {
       return;
     }
     const region = { filterUnits: "userSpaceOnUse", primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB", x: 0, y: 0, width: 1, height: 1 };
-    const fringe = o.chromAberration > 0;
-    this.stash = fringe;
-    const first = svgEl("filter", { ...region, id: fringe ? `${this.id}a` : this.id });
-    const second = fringe ? svgEl("filter", { ...region, id: this.id }) : first;
+    const fringe = o.chromAberration > 0 && engine().bentSecond;
+    const stash = fringe && engine().stash;
+    const first = svgEl("filter", { ...region, id: stash ? `${this.id}a` : this.id });
+    const second = stash ? svgEl("filter", { ...region, id: this.id }) : first;
     let src = "SourceGraphic";
     if (o.blurAmount > 0) {
       this.blurNode = svgEl("feGaussianBlur", { in: src, stdDeviation: (sigma * this.amount()).toFixed(2), edgeMode: "duplicate", result: "smooth" });
@@ -2372,17 +2372,17 @@ var Lens = class {
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
     const mergeNodes = [svgEl("feMergeNode", { in: src })];
-    const { images: images2, nodes, tables, cover } = mapNodes("map0raw", fringe ? "side0" : "map0", this.isFree() ? 3 : 2, fringe);
+    const { images: images2, nodes, tables, cover } = mapNodes("map0raw", stash ? "side0" : "map0", this.isFree() ? 3 : 2, stash);
     first.append(...nodes);
     let shifts = [];
-    if (fringe) {
+    if (stash) {
       images2.forEach((_, c) => mergeNodes.push(svgEl("feMergeNode", { in: `side0_${c}` })));
       const stashed = stashNodes("map0", images2.length);
       shifts = stashed.shifts;
       second.append(...stashed.nodes);
     }
     this.maps.push({ images: images2, tables, cover, shifts, rimPx: 0, zero: { x: 0, y: 0 } });
-    if (fringe) {
+    if (stash) {
       first.append(svgEl("feMerge", {}, ...mergeNodes));
       src = "SourceGraphic";
     }
@@ -2393,15 +2393,16 @@ var Lens = class {
       return [source2, node];
     };
     if (fringe) {
-      this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: "map0s1", type: "matrix", values: downScale(1), result: `${m}_d` }));
+      this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: stash ? "map0s1" : "map0raw_y", type: "matrix", values: downScale(1), result: `${m}_d` }));
       this.fringeMaps.forEach((n, i) => second.append(n, svgEl("feComposite", { in: n.getAttribute("result"), in2: "map0_a", operator: "in", result: ["mapr", "mapb"][i] })));
       ["r", "g", "b"].forEach((ch, k) => second.append(
         ...pass(`${ch}0`, k, ["mapr", "map0", "mapb"][k]),
         svgEl("feColorMatrix", { in: `${ch}0`, type: "matrix", values: KEEP[k], result: ch })
       ));
+      const add = engine().backdrop ? { operator: "lighter" } : { operator: "arithmetic", k2: 1, k3: 1 };
       second.append(
-        svgEl("feComposite", { in: "r", in2: "g", operator: "lighter", result: "rg" }),
-        svgEl("feComposite", { in: "rg", in2: "b", operator: "lighter", result: "bent" })
+        svgEl("feComposite", { in: "r", in2: "g", ...add, result: "rg" }),
+        svgEl("feComposite", { in: "rg", in2: "b", ...add, result: "bent" })
       );
     } else {
       second.append(...pass("bent", 1, "map0"));
@@ -2416,7 +2417,7 @@ var Lens = class {
       const images3 = ["gain", "offset"].map((result, i) => svgEl("feImage", { href: o.surface[i], preserveAspectRatio: "none", result }));
       const gain = svgEl("feComposite", { in: out, in2: "gain", operator: "arithmetic", result: "gained" });
       const offset = svgEl("feComposite", { in: "gained", in2: "offset", operator: "arithmetic", result: "surfaced0" });
-      second.append(images3[0], gain, images3[1], offset, svgEl("feComposite", { in: "surfaced0", in2: out, operator: "in", result: "surfaced" }));
+      second.append(images3[0], gain, images3[1], offset, svgEl("feComposite", { in: "surfaced0", in2: engine().bentSecond ? out : "SourceGraphic", operator: "in", result: "surfaced" }));
       this.surface = { images: images3, gain, offset };
       this.applySurface();
       out = "surfaced";
@@ -2425,7 +2426,7 @@ var Lens = class {
       const image2 = svgEl("feImage", { preserveAspectRatio: "none", x: 0, y: 0, width: 1, height: 1, result: "keylight" });
       const table = svgEl(
         "feComponentTransfer",
-        { in: out, result: "keyd" },
+        { in: engine().bentSecond ? out : src, result: "keyd" },
         ...["feFuncR", "feFuncG", "feFuncB"].map((f) => svgEl(f, { type: "table", tableValues: this.keyTable().join(" ") }))
       );
       second.append(
@@ -2441,7 +2442,7 @@ var Lens = class {
       second.append(svgEl("feComposite", { in: out, in2: "map0_cover", operator: "in" }));
     }
     if (source) {
-      this.pre = fringe ? first : null;
+      this.pre = stash ? first : null;
       this.main = second;
       this.filterCss = "none";
       this.gl ??= new GlGlass({
@@ -2463,7 +2464,7 @@ var Lens = class {
       return;
     }
     const defs2 = filterDefs();
-    if (fringe) {
+    if (stash) {
       defs2.append(first, second);
       this.pre = first;
       this.main = second;
@@ -2608,6 +2609,12 @@ var Lens = class {
       setAttrs(image2, { x: side + r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
       if (map.shifts[c]) setAttrs(map.shifts[c], { dx: -side });
     }));
+    if (!engine().stash) {
+      const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+      const g = Math.ceil(Math.max(e, 1.5 * this.reach + 3 * sigma) - 1e-6);
+      setAttrs(this.main, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
+      return;
+    }
     if (this.options.bevelMode === 4 && !stashed) {
       const tail = Math.ceil(2 * Math.max(this.frost(), this.filled() ? MAC_FILL_SIGMA : 0));
       const s = Math.ceil(Math.max(left, -(r.y + rect.y), r.y + rect.y + rect.h - h, tail) - 1e-6);
@@ -2821,8 +2828,9 @@ var Lens = class {
       const rim = 4 * (this.maps[map]?.rimPx ?? 0) * share, scale = +(rim * k).toFixed(3);
       const zero = this.maps[map]?.zero ?? { x: 0, y: 0 };
       node.setAttribute("scale", String(scale));
-      source.setAttribute("dx", String(+(scale * (0.25 + zero.x)).toFixed(3)));
-      source.setAttribute("dy", String(+(scale * zero.y).toFixed(3)));
+      const at = engine().stash ? (v) => +v.toFixed(3) : (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+      source.setAttribute("dx", String(at(scale * (0.25 + zero.x))));
+      source.setAttribute("dy", String(at(scale * zero.y)));
       most2 = Math.max(most2, Math.abs(rim * full) / 2);
     }
     const reach = Math.ceil((most2 + 1) / 4) * 4;
