@@ -671,15 +671,18 @@ export class Lens {
     // Frost of any amount is a Gaussian, so that a transition of it (to frost glass as it goes, say) never changes the
     // filter's structure, which costs a frame or more; none at all is the 3×3 smoothing.
     if (o.blurAmount > 0) {
-      // (WebKit's boxes are odd: a second blur there makes up for it, see frostTo)
-      this.blurNodes = (engine().oddBlur ? ['smooth1', 'smooth'] : ['smooth']).map((result, i) => svgEl('feGaussianBlur', { in: i ? 'smooth1' : src, edgeMode: 'duplicate', result }));
+      // (WebKit's boxes are odd: a second blur there makes up for it, see frostTo. Past the copy of the page, which
+      // ends where Chromium's backdrop does, Chromium's blur takes nothing, and WebKit's would carry the copy's edge on:
+      // there, no edge mode)
+      const edgeMode = mirrored ? 'none' : 'duplicate';
+      this.blurNodes = (engine().oddBlur ? ['smooth1', 'smooth'] : ['smooth']).map((result, i) => svgEl('feGaussianBlur', { in: i ? 'smooth1' : src, edgeMode, result }));
       first.append(...this.blurNodes);
       this.frostTo(sigma * this.amount());
       if (this.filled()) {
         // macOS's blur fill (regular glass): a wider blur of the backdrop, laid over the frost at 0.675 by darken in
         // the dark, lighten in the light (its glassBackground's inputBlurFill*). With the wider blur's alpha at that
         // opacity, one blend is the mix: (1 − a) × frost + a × min(frost, wide) (or max).
-        this.fillBlur = svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode: 'duplicate', result: 'wide0' });
+        this.fillBlur = svgEl('feGaussianBlur', { in: 'SourceGraphic', stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode, result: 'wide0' });
         this.fillAlpha = svgEl('feColorMatrix', { in: 'wide0', type: 'matrix', values: fillAlpha(this.amount()), result: 'wide' });
         first.append(this.fillBlur, this.fillAlpha, svgEl('feBlend', { in: 'wide', in2: 'smooth', mode: this.host.env().dark ? 'darken' : 'lighten', result: 'filled' }));
         src = 'filled';

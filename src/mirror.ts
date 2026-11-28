@@ -198,13 +198,15 @@ export class Mirror {
    * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
    * the left as its outsets for the filter reach (it adds up displacements' half scales), and fits that in the region
    * as if it started where the region does: past a region that reaches less far, the copy would be drawn moved right
-   * and down by the difference.
+   * and down by the difference. Nor does it go past the glass's right and bottom edges where Chromium's backdrop
+   * filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the frost of
+   * macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a level).
    */
   setSize(w: number, h: number, reach: number) {
-    const cs = getComputedStyle(this.glass);
+    const cs = getComputedStyle(this.glass), past = devicePixelRatio === 1 ? reach : 0;
     Object.assign(this.clip.style, { left: `${-(parseFloat(cs.borderLeftWidth) || 0)}px`, top: `${-(parseFloat(cs.borderTopWidth) || 0)}px`, width: `${w}px`, height: `${h}px` });
     Object.assign(this.host.style, { width: `${w}px`, height: `${h}px` });
-    Object.assign(this.held.style, { left: `${-reach}px`, top: `${-reach}px`, width: `${w + 2 * reach}px`, height: `${h + 2 * reach}px` });
+    Object.assign(this.held.style, { left: `${-reach}px`, top: `${-reach}px`, width: `${w + reach + past}px`, height: `${h + reach + past}px` });
     if (reach !== this.reach) {
       this.reach = reach;
       this.placed = '';
