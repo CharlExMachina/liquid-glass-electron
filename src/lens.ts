@@ -976,7 +976,6 @@ export class Lens {
   /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
   private place() {
     const { w, h } = this, m = this.margin;
-    this.mirror?.setSize(w, h);
     for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
     if (this.surface) for (const image of this.surface.images) setAttrs(image, { x: 0, y: 0, width: w, height: h });
     if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
@@ -1019,6 +1018,7 @@ export class Lens {
       const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
       const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
       setAttrs(this.main!, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
+      this.mirror?.setSize(w, h, g);
       return;
     }
     if (this.options.bevelMode === 4 && !stashed) {
