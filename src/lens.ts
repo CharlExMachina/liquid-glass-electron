@@ -1055,13 +1055,13 @@ export class Lens {
       // reaches past the element on every side as far as anything in it reads. A pass's map is read at twice its
       // largest shift (reads.ts), so they're what the passes read past the element, added up; past that, the source is
       // smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle only within the region.
-      // In WebKit it reaches as far as WebKit's own outsets for the filter too (dom.ts, engine: `outsets`): Safari 26
-      // draws what the filter reads from that far up and to the left wherever the region starts.
+      // In WebKit it reaches up and to the left as far as WebKit's own outsets for the filter too (dom.ts, engine:
+      // `outsets`): Safari 26 draws what the filter reads from that far wherever the region starts.
       this.grewOutsets();
       const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
-      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma, this.wkOutsets) - 1e-6);
-      setAttrs(this.main!, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
-      this.mirror?.setSize(w, h, g);
+      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6), from = Math.max(g, this.wkOutsets);
+      setAttrs(this.main!, { x: -from, y: -from, width: w + from + g, height: h + from + g });
+      this.mirror?.setSize(w, h, from, g);
       return;
     }
     if (this.options.bevelMode === 4) {

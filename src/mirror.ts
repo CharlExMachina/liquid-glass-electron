@@ -133,7 +133,7 @@ export class Mirror {
   // glass is) so that it lines up with the page; and in that, where the document's top left is (the initial
   // containing block), scrolled as the page is
   private readonly held: HTMLDivElement;
-  private reach = 0;
+  private from = 0;
   private readonly viewport: HTMLDivElement;
   private readonly icb: HTMLDivElement;
   // the copies of the root and the body, and of every node in the body that's copied
@@ -195,20 +195,22 @@ export class Mirror {
 
   /**
    * The glass's border box: its size, and its borders (the clip is placed in its padding box); and how far past it the
-   * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
-   * the left as its outsets for the filter reach (outsets.ts), and fits that in the region as if it started where the
-   * region does: past a region that reaches less far, the copy would be drawn moved right and down by the difference
-   * (Safari 26 draws it so whatever the copy: there the region reaches as far as the outsets, Lens.place). Nor does it go past the glass's right and bottom edges where Chromium's backdrop
-   * filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the frost of
-   * macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a level).
+   * filter's region reaches up and to the left (`from`) and right and down (`reach`), which is as far as the copy goes.
+   * WebKit draws the filter's input from as far up and to the left as its outsets for the filter reach (outsets.ts),
+   * and fits that in the region as if it started where the region does: past a region that reaches less far, the copy
+   * would be drawn moved right and down by the difference (Safari 26 draws it so whatever the copy: there the region
+   * reaches as far as the outsets, Lens.place). Nor does it go past the glass's right and bottom edges where Chromium's
+   * backdrop filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the
+   * frost of macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a
+   * level).
    */
-  setSize(w: number, h: number, reach: number) {
+  setSize(w: number, h: number, from: number, reach: number) {
     const cs = getComputedStyle(this.glass), past = devicePixelRatio === 1 ? reach : 0;
     Object.assign(this.clip.style, { left: `${-(parseFloat(cs.borderLeftWidth) || 0)}px`, top: `${-(parseFloat(cs.borderTopWidth) || 0)}px`, width: `${w}px`, height: `${h}px` });
     Object.assign(this.host.style, { width: `${w}px`, height: `${h}px` });
-    Object.assign(this.held.style, { left: `${-reach}px`, top: `${-reach}px`, width: `${w + reach + past}px`, height: `${h + reach + past}px` });
-    if (reach !== this.reach) {
-      this.reach = reach;
+    Object.assign(this.held.style, { left: `${-from}px`, top: `${-from}px`, width: `${w + from + past}px`, height: `${h + from + past}px` });
+    if (from !== this.from) {
+      this.from = from;
       this.placed = '';
       this.place();
     }
@@ -452,12 +454,12 @@ export class Mirror {
     this.placed = key;
     // Chromium's backdrop filter works from the glass's top left moved to the nearest whole px (its maps are sampled
     // there, the reads a coordinate picture shows): the filtered copy is put there, and the copy of the page moved
-    // back as far, so it still lines up with the page. (The viewport is placed in what the copy holds, `reach` up and
+    // back as far, so it still lines up with the page. (The viewport is placed in what the copy holds, `from` up and
     // to the left of the glass.)
     const sx = (Math.round(r.left) - r.left) / kx, sy = (Math.round(r.top) - r.top) / ky;
     Object.assign(this.host.style, { left: `${sx}px`, top: `${sy}px` });
     Object.assign(this.viewport.style, {
-      left: `${-r.left / kx - sx + this.reach}px`, top: `${-r.top / ky - sy + this.reach}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px`,
+      left: `${-r.left / kx - sx + this.from}px`, top: `${-r.top / ky - sy + this.from}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px`,
       transform: kx === 1 && ky === 1 ? '' : `scale(${1 / kx}, ${1 / ky})`,
     });
     Object.assign(this.icb.style, { left: `${-scrollX}px`, top: `${-scrollY}px`, width: `${doc.clientWidth}px`, height: `${doc.clientHeight}px` });
