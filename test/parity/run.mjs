@@ -1,4 +1,4 @@
-// test:parity: the glass must look the same in Chrome, Safari and Firefox, over the live DOM, with no backdropSource.
+// test:parity: the glass must look the same in Chrome, Safari and Firefox, over the live DOM.
 //
 // Chrome is the reference. Each browser draws the dashboard without glass once, and every case of cases.js over it,
 // captured through the browser's own driver (browsers.mjs), in sRGB, and compared with Chrome's at the same device

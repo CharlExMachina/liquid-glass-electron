@@ -53,12 +53,7 @@ export declare class Lens {
     private passes;
     private fringeMaps;
     private bends;
-    private gl;
-    private glMap;
-    private glNow;
     private mirror;
-    private glFailed;
-    private unwatch;
     private w;
     private h;
     private radii;
@@ -146,14 +141,6 @@ export declare class Lens {
     private bendsNow;
     /** What, in the options, decides which filter nodes there are. */
     private structureKey;
-    /**
-     * The element a shader bends as this glass's backdrop, or null: the compositor bends what's behind (Chromium), no
-     * source is named, nothing matches its selector (yet), it isn't an image, a video or a canvas, or it can't be read.
-     * globalThis.LIQUID_GLASS_WEBGL = true draws with the shader in Chromium too (to see or test it there).
-     */
-    private glSource;
-    /** What the shader draws now (see GlFrame), or null: no glass, or its map isn't drawn yet. */
-    private glFrame;
     /** A shape the element's own (rounded) box can't clip: the filter masks itself, and light and shadow are an image. */
     private isFree;
     /** A free shape's field, for the element's size. */

@@ -19,9 +19,8 @@
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
 import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, gaussianTaps, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
-import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, svgEl, toDataURL } from './dom.ts';
+import { encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, svgEl, toDataURL } from './dom.ts';
 import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
-import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
 import { Mirror } from './mirror.ts';
 import { webkitOutsets } from './outsets.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
@@ -65,21 +64,7 @@ function smoothKernel(point: boolean): Record<string, string | number> {
 
 let nextId = 0;
 
-/**
- * Whether glass is drawn by a shader, given a source: only when asked for (globalThis.LIQUID_GLASS_WEBGL = true).
- * Elsewhere the compositor bends it (Chromium), or the glass's filter bends a copy of the page (mirror.ts).
- */
-const shaderHere = () => !!(globalThis as { LIQUID_GLASS_WEBGL?: boolean }).LIQUID_GLASS_WEBGL;
-
-// what a page got wrong with a backdropSource, said once per source
-const warned = new WeakSet<Element>(), warnedNames = new Set<string>();
-function warnOnce(about: Element | string, ...message: unknown[]) {
-  if (typeof about === 'string' ? warnedNames.has(about) : warned.has(about)) return;
-  if (typeof about === 'string') warnedNames.add(about);
-  else warned.add(about);
-  console.warn('liquid-glass-electron:', ...message);
-}
-interface MapEntry { urls: string[]; rimPx: number; margin: number; rect: { x: number; y: number; w: number; h: number }; grid: MapGrid; tables: { down: string; across: string; cover: string }; gl?: GlMap; pixels?: Pixels }
+interface MapEntry { urls: string[]; rimPx: number; margin: number; rect: { x: number; y: number; w: number; h: number }; grid: MapGrid; tables: { down: string; across: string; cover: string }; pixels?: Pixels }
 const mapCache = new Map<string, MapEntry>();
 // bending a copy of the page, the passes' own maps (reads.ts), by what they're drawn for: a few, they're big
 const exactCache = new Map<string, { url: string; scale: number; tiles: Tile[] }[]>();
@@ -96,7 +81,7 @@ interface Pass {
   tiles: { offset: SVGFEOffsetElement; node: SVGFEDisplacementMapElement; dx: number; dy: number }[];
   merge: SVGFEMergeElement | null;
 }
-// the key light's images (keyLightImage), by size, shape and scale: its pixels (for the shader) and a PNG of them
+// the key light's images (keyLightImage), by size, shape and scale: its pixels (for a group) and a PNG of them
 const keyCache = new Map<string, { pixels: Pixels; url: string }>();
 const lightCache = new Map<string, { url: string; empty: string; slice: number; edge: number } | null>();
 const remember = <K, V>(m: Map<K, V>, k: K, v: V) => {
@@ -153,7 +138,7 @@ export class Lens {
   // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
   private surface: { images: [SVGFEImageElement, SVGFEImageElement]; gain: SVGFECompositeElement; offset: SVGFECompositeElement } | null = null;
   // macOS's key light (GlassOptions.keyLight): its image, the table of how strong it is by the glass's level, and the
-  // image's pixels for the shader
+  // image's pixels, which a group draws over its own layer
   private key: { image: SVGFEImageElement; table: SVGFEComponentTransferElement } | null = null;
   private keyPixels: Pixels | null = null;
   private keyKey = '';
@@ -168,19 +153,9 @@ export class Lens {
   // with fringing, red's and blue's maps (see applyStrength)
   private fringeMaps: SVGFEColorMatrixElement[] = [];
   private bends = false;
-  // Where backdrop-filter can't bend (Safari, Firefox) and the page names what's behind the glass
-  // (GlassOptions.backdropSource): a shader draws the glass on a canvas behind the glass's layer (webgl.ts). The
-  // filter's nodes are still made, as what holds the glass's state, but never put in the document.
-  private gl: GlGlass | null = null;
-  private glMap: GlMap | null = null;
-  // the source now (looked up with every refresh: a selector's match may be another element, or one at last)
-  private glNow: BackdropSource | null = null;
-  // Where backdrop-filter can't bend and no shader is asked for: the filter, as a CSS filter, over a copy of the page
-  // behind the glass, on a layer under the glass's own (mirror.ts)
+  // Where backdrop-filter can't bend (Safari, Firefox): the filter, as a CSS filter, over a copy of the page behind
+  // the glass, on a layer under the glass's own (mirror.ts)
   private mirror: Mirror | null = null;
-  // a source that couldn't be read, and what it showed then: not tried again until it shows something else
-  private glFailed: { el: BackdropSource; as: string } | null = null;
-  private unwatch: (() => void) | null = null;
   // geometry and the current map
   private w = 0;
   private h = 0;
@@ -250,24 +225,12 @@ export class Lens {
     if (js) this.js = { ...this.js, ...js };
     const prev = this.options;
     this.options = resolve([fromCss(getComputedStyle(this.el)), fromData(this.el), this.js], this.host.env());
-    this.glNow = this.glSource();
-    // while a source is named where a shader would draw it: told when the document may have another for the name
-    const watch = !!this.options.backdropSource && !this.shape && shaderHere();
-    if (watch && !this.unwatch) {
-      this.unwatch = watchSources(() => {
-        if (this.glSource() !== this.glNow) this.refresh();
-      });
-    } else if (!watch) {
-      this.unwatch?.();
-      this.unwatch = null;
-    }
     const structure = this.structureKey();
     if (!prev || structure !== this.structure) {
       this.structure = structure;
       this.build();
-      // a shader's glass paints on a canvas behind the glass's layer, as glass with glass inside it paints on one
-      this.setLayered(this.nested || !!this.gl || !!this.mirror);
-      if (this.gl && this.gl.canvas.parentElement !== this.el) this.el.prepend(this.gl.canvas);
+      // the copy of the page goes behind the glass's layer, as glass with glass inside it paints on one
+      this.setLayered(this.nested || !!this.mirror);
       if (this.mirror && this.mirror.clip.parentElement !== this.el) this.el.prepend(this.mirror.clip);
       this.measure();
       this.bindPointer();
@@ -292,7 +255,6 @@ export class Lens {
 
   private changed() {
     this.version++;
-    this.gl?.invalidate();
     this.onChange?.();
   }
 
@@ -326,7 +288,7 @@ export class Lens {
    */
   setNested(on: boolean) {
     this.nested = on;
-    this.setLayered(on || !!this.gl || !!this.mirror);
+    this.setLayered(on || !!this.mirror);
   }
 
   private nested = false;
@@ -409,7 +371,7 @@ export class Lens {
    */
   batchSource(): { filters: SVGFilterElement[]; images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; margin: number; right: number; grid: MapGrid; mapMargin: number; key: { image: SVGFEImageElement; pixels: Pixels } | null } | null {
     const o = this.options;
-    if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
+    if (!this.bends || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
     if (this.keyed() && (!this.key || !this.keyPixels)) return null;
     const map = this.maps[0];
     if (!map.tables || !map.images[0].getAttribute('href') || !map.rimPx || !this.mapGrid) return null;
@@ -427,68 +389,13 @@ export class Lens {
   /** Whether the glass bends. */
   private bendsNow() {
     const o = this.options;
-    return !blurOnly() && o.refraction > 0 && o.variant !== 'identity';
+    return o.refraction > 0 && o.variant !== 'identity';
   }
 
   /** What, in the options, decides which filter nodes there are. */
   private structureKey() {
     const o = this.options;
-    const gl = !!this.glNow;
-    return [this.bendsNow(), gl, o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
-  }
-
-  /**
-   * The element a shader bends as this glass's backdrop, or null: the compositor bends what's behind (Chromium), no
-   * source is named, nothing matches its selector (yet), it isn't an image, a video or a canvas, or it can't be read.
-   * globalThis.LIQUID_GLASS_WEBGL = true draws with the shader in Chromium too (to see or test it there).
-   */
-  private glSource(): BackdropSource | null {
-    const named = this.options.backdropSource;
-    if (!named || this.shape || !shaderHere()) return null;
-    let el: Element | null = null;
-    if (typeof named === 'string') {
-      try {
-        el = document.querySelector(named);
-      } catch {
-        warnOnce(named, `backdropSource: "${named}" is not a selector; the glass is a plain blur`);
-      }
-    } else el = named;
-    if (!isBackdropSource(el)) {
-      if (el) warnOnce(el, 'backdropSource must be an <img>, <video> or <canvas>; the glass is a plain blur over', el);
-      return null;
-    }
-    if (this.glFailed?.el === el && this.glFailed.as === sourceIdentity(el)) return null;
-    return glSupported() ? el : null;
-  }
-
-  /** What the shader draws now (see GlFrame), or null: no glass, or its map isn't drawn yet. */
-  private glFrame(): GlFrame | null {
-    const o = this.options, s = this.amount(), { w, h } = this;
-    if (!this.bends || s <= 0 || !w || !h || !this.passes.length || !this.glMap) return null;
-    // the shift's share, as applyStrength gives the filter's passes
-    const full = Math.max(this.bulge, 1) * o.refraction, k = full * s * Math.min(this.bulge, 1), shares = this.shares(full);
-    // where the map is: as place() puts the filter's
-    const r = this.region.w ? this.region : { x: 0, y: 0, w, h }, m = this.margin;
-    const rect = this.mapRect ?? { x: -m, y: -m, w: r.w + 2 * m, h: r.h + 2 * m };
-    const frosted = o.blurAmount > 0;
-    return {
-      w, h,
-      map: this.glMap,
-      mapRect: { x: r.x + rect.x, y: r.y + rect.y, w: rect.w, h: rect.h },
-      kx: [0, 1, 2].map((c) => k * shares[c].x) as [number, number, number],
-      ky: [0, 1, 2].map((c) => k * shares[c].y) as [number, number, number],
-      reach: this.reach,
-      sigma: frosted ? this.frost() * s : 0,
-      fill: this.filled() ? { sigma: MAC_FILL_SIGMA * s, alpha: MAC_FILL_OPACITY * s, darken: this.host.env().dark } : null,
-      smooth: !frosted && o.smooth,
-      matrix: this.matrix(),
-      cap: this.capped() ? 1 + (this.maxLuma() - 1) * s : null,
-      opacity: o.opacity,
-      surface: o.surface ? { urls: o.surface, strength: s } : null,
-      key: this.keyed() && this.keyPixels ? { pixels: this.keyPixels, table: this.keyTable() } : null,
-      cover: this.isFree(),
-      wideGamut: this.host.env().wideGamut !== false,
-    };
+    return [this.bendsNow(), o.backdrop, !!o.surface, o.chromAberration > 0, o.chromAberration > 0 && this.mixesColour(), o.bevelMode, o.blurAmount > 0, o.smooth && (pointSmoothing() ? 'point' : 'pixel'), o.distortion > 0, o.opacity < 1, o.variant === 'identity', o.magnify, this.isFree(), this.capped(), this.filled() ? (this.host.env().dark ? 'darken' : 'lighten') : '', this.keyed()].join();
   }
 
   /** A shape the element's own (rounded) box can't clip: the filter masks itself, and light and shadow are an image. */
@@ -520,7 +427,6 @@ export class Lens {
       this.key?.table.childNodes.forEach((f) => (f as Element).setAttribute('tableValues', this.keyTable().join(' ')));
       this.applyStrength();
       this.setBackdrop(s > 0 ? this.filterCss : 'none');
-      if (this.gl && this.glNow) this.gl.setSource(this.glNow);
     }
     this.layout(true);
   }
@@ -631,15 +537,9 @@ export class Lens {
     this.exactShown = null;
     clearTimeout(this.exactTimer);
     this.mapKey = '';
-    const source = this.glNow;
     this.bends = this.bendsNow();
-    if (!source || !this.bends) {
-      this.gl?.destroy();
-      this.gl = null;
-      this.glMap = null;
-    }
     // where the compositor can't bend (dom.ts: engine), the filter bends a copy of the page (mirror.ts)
-    const mirrored = this.bends && !source && !engine().backdrop;
+    const mirrored = this.bends && !engine().backdrop;
     if (!mirrored && this.mirror) {
       this.mirror.destroy();
       this.mirror = null;
@@ -828,29 +728,6 @@ export class Lens {
       second.append(svgEl('feComposite', { in: out, in2: 'map0_cover', operator: 'in' }));
     }
 
-    if (source) {
-      // the shader's glass: the nodes above stay out of the document
-      this.pre = chain ? first : null;
-      this.main = second;
-      this.filterCss = 'none';
-      this.gl ??= new GlGlass({
-        el: this.el,
-        frame: () => this.glFrame(),
-        // the source can't be read: the plain blur instead, until the source shows something else
-        failed: () => {
-          const el = this.glNow;
-          if (el) {
-            this.glFailed = { el, as: sourceIdentity(el) };
-            warnOnce(el, 'backdropSource can\'t be read (another origin: it needs CORS headers and crossorigin="anonymous"); the glass is a plain blur over', el);
-          }
-          this.refresh();
-        },
-        fallback: () => (this.options.variant === 'identity' || this.amount() <= 0 ? 'none' : this.cssBackdrop()),
-      }, source);
-      this.gl.setSource(source);
-      this.setBackdrop('none');
-      return;
-    }
     const defs = filterDefs();
     if (chain) {
       defs.append(first, second);
@@ -1145,22 +1022,20 @@ export class Lens {
         this.mapKey = key;
         const exact = !!this.mirror;
         const entries = this.maps.map(() => {
-          const k = `${key}${this.gl ? '|gl' : exact ? '|exact' : ''}`;
+          const k = `${key}${exact ? '|exact' : ''}`;
           return mapCache.get(k) ?? remember(mapCache, k, (() => {
             // a path's edges are anywhere: its tables come from a plain box's straight edges
             const profile = free && o.shape === 'path' ? roundedRect(w, h, [0, 0, 0, 0]) : sub;
             const m = tableMap(sub, { refraction: 1, bevel: zR, dome: o.bevelMode === 1, rim: o.bevelMode === 2, minify: o.bevelMode === 3, mac, magnify: o.magnify }, scale, moving ? 64 : 256, profile, grid);
-            // the shader reads the map's pixels and tables as they are; the filter, an image per channel
-            const gl = this.gl ? { pixels: { width: m.width, height: m.height, data: m.data }, tableX: m.tableX, tableY: m.tableY, bias: m.bias, rimPx: m.rimPx } : undefined;
-            // (bending a copy of the page, the passes' own maps are worked out from its pixels)
-            const urls = gl || exact ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c));
-            return { gl, urls, pixels: exact ? m : undefined, rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(' ') } };
+            // the filter reads an image per channel (bending a copy of the page, the passes' own maps are worked out
+            // from its pixels instead)
+            const urls = exact ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c));
+            return { urls, pixels: exact ? m : undefined, rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(' ') } };
           })());
         });
         const maps = this.maps;
         applies.push(Promise.all(entries.flatMap((e) => e.urls.map(predecode))).then(() => () => {
           if (this.mapKey !== key || this.maps !== maps) return;
-          this.glMap = entries[0].gl ?? null;
           entries.forEach((e, i) => {
             if (e.urls.length) maps[i].images.forEach((image, c) => image.setAttribute('href', e.urls[c]));
             const tables = maps[i].tables;
@@ -1183,7 +1058,7 @@ export class Lens {
       }
     }
     applies.push(this.shape ? this.drawFieldLight(field, zR, moving, region) : free ? this.drawFreeLight(field, zR) : this.drawLight(zR));
-    if (this.keyed() && (this.key || this.gl)) applies.push(this.drawKeyLight(field));
+    if (this.keyed() && this.key) applies.push(this.drawKeyLight(field));
     this.drawing = [Promise.all(applies).then((fns) => fns.forEach((f) => f?.()))];
   }
 
@@ -1449,13 +1324,12 @@ export class Lens {
     if (key === this.keyKey) return Promise.resolve(() => {});
     const entry = keyCache.get(key) ?? remember(keyCache, key, (() => {
       const pixels = keyLightImage(field, scale);
-      return { pixels, url: this.gl ? '' : toDataURL(pixels) };
+      return { pixels, url: toDataURL(pixels) };
     })());
-    const ready = entry.url ? predecode(entry.url) : Promise.resolve();
-    return ready.then(() => () => {
+    return predecode(entry.url).then(() => () => {
       this.keyKey = key;
       this.keyPixels = entry.pixels;
-      this.key?.image.setAttribute('href', entry.url || toDataURL(entry.pixels));
+      this.key?.image.setAttribute('href', entry.url);
       this.changed();
     });
   }
@@ -1626,10 +1500,6 @@ export class Lens {
   }
 
   destroy() {
-    this.unwatch?.();
-    this.unwatch = null;
-    this.gl?.destroy();
-    this.gl = null;
     this.mirror?.destroy();
     this.mirror = null;
     this.setNested(false);

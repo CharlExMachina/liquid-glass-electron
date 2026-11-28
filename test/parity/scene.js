@@ -1,5 +1,5 @@
 // test:parity's page: the dashboard of scene.html, alone (the page without glass) or with one case's glass over it
-// (?case=name), made with the public API and nothing else (no backdropSource). &wrong=1: the glass bends half as much
+// (?case=name), made with the public API and nothing else. &wrong=1: the glass bends half as much
 // again (the runner's --self-check). &mask=1: also the glass's shape, for the runner to measure inside.
 // &backdrop=<png>: the dashboard is that picture instead (another browser's page without glass, captured at this
 // device pixel ratio), for Chrome's glass over it: the ideal. &filtered=1: the dashboard drawn through an SVG filter

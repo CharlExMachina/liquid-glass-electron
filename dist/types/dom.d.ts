@@ -110,5 +110,3 @@ export interface Engine {
     cuts: boolean;
 }
 export declare function engine(): Engine;
-/** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
-export declare const blurOnly: () => boolean;

@@ -1,5 +1,5 @@
 // The cases of test:parity: glass over the live DOM of scene.html (a dashboard: a gradient, a grid, a heading, a
-// paragraph, a photo, a form, black and white bars), with no backdropSource anywhere. `box`: the glass, x y w h in CSS
+// paragraph, a photo, a form, black and white bars). `box`: the glass, x y w h in CSS
 // px of the 900 × 500 scene. `dark`: the glass's dark look. `overlay`: the registration panel, fixed, its form inside
 // the glass. The glass's light and shadow are on, as users see them.
 export const SCENE = { width: 900, height: 500 };

@@ -7,7 +7,6 @@
 //     --scale=1           both at 1× (see SCALE)
 //     --active            SwiftUI's window key and its app active, as an app in use (clear glass is hardly frosted then)
 //     --srgb              Chromium composites in sRGB, not the display's colour space
-//     --gl                this library's shader (Safari's and Firefox's glass) instead of Chromium's compositor
 //     --lib=old           this library as built into test/native/.old/ (a before and after)
 //     --mutate=<name>     the glass drawn wrong on purpose (page.js), as run.mjs --self-check does
 //     --tint=<0..1>       macOS's Liquid Glass tint (System Settings › Appearance): 0, the Clear end, by default
@@ -82,7 +81,7 @@ export async function captureNative(scenes, out, { tint = arg('tint', '0') } = {
 }
 
 /** This library's glass, in a frameless window of the same size. */
-export async function captureElectron(scenes, out, { lib = arg('lib'), mutate = arg('mutate'), gl = flag('gl') } = {}) {
+export async function captureElectron(scenes, out, { lib = arg('lib'), mutate = arg('mutate') } = {}) {
   mkdirSync(out, { recursive: true });
   nativeTheme.themeSource = 'light';
   let win = null;
@@ -94,7 +93,7 @@ export async function captureElectron(scenes, out, { lib = arg('lib'), mutate = 
         show: false, focusable: false, backgroundColor: '#000', webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false },
       });
       win.webContents.on('console-message', (e) => { if (e.level === 'error') console.log('[page]', e.message); });
-      await win.loadFile(here('./page.html'), { query: { ...(lib ? { lib } : {}), ...(mutate ? { mutate } : {}), ...(gl ? { gl: '1' } : {}), ...(SCALE !== 2 ? { dpr: String(SCALE) } : {}) } });
+      await win.loadFile(here('./page.html'), { query: { ...(lib ? { lib } : {}), ...(mutate ? { mutate } : {}), ...(SCALE !== 2 ? { dpr: String(SCALE) } : {}) } });
       win.showInactive();
       for (let i = 0; i < 100 && !(await win.webContents.executeJavaScript('!!window.pageReady')); i++) await new Promise((r) => setTimeout(r, 50));
     }

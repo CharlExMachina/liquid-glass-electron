@@ -246,6 +246,3 @@ function chromium(): boolean {
   if (brands.some((b) => /Chromium|Google Chrome|Microsoft Edge|Electron/.test(b.brand))) return true;
   return /\b(Chrome|Chromium|Electron)\//.test(ua) && !/\bEdge\//.test(ua);
 }
-
-/** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
-export const blurOnly = () => !!(globalThis as { LIQUID_GLASS_FALLBACK?: boolean }).LIQUID_GLASS_FALLBACK;

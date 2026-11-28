@@ -1,6 +1,6 @@
 {
   "name": "liquid-glass-electron",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Liquid glass for Electron: Chromium's compositor bends the real pixels behind an element, with liquidglass's optics and Apple's Liquid Glass knobs. No render loop, no dependencies.",
   "license": "MIT",
   "author": {
@@ -52,7 +52,6 @@
     "test": "node --test test/unit/*.test.ts",
     "test:visual": "node scripts/electron.mjs --x11 test/visual/run.mjs",
     "test:native": "node scripts/build.mjs && node scripts/electron.mjs test/native/run.mjs",
-    "test:web": "node scripts/build.mjs && node scripts/electron.mjs test/web/run.mjs",
     "test:parity": "node scripts/build.mjs && node test/parity/run.mjs",
     "demo": "node scripts/build.mjs && node scripts/electron.mjs demo/main.mjs",
     "playground": "node scripts/build.mjs && node scripts/electron.mjs demo/main.mjs --page=playground",
