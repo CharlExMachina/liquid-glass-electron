@@ -373,17 +373,16 @@ var LiquidGlass = (() => {
     }
     return toDataURL({ width: p.width, height: p.height, data });
   }
-  function mapNodes(raw, out, channels, stash = false) {
+  function mapNodes(raw, out, channels) {
     const images2 = Array.from({ length: channels }, (_, c) => svgEl("feImage", { preserveAspectRatio: "none", x: 0, y: 0, width: 1, height: 1, result: `${raw}_${c}` }));
     const table = (c, result) => svgEl(
       "feComponentTransfer",
       { in: `${raw}_${c}`, result },
       ...["feFuncR", "feFuncG", "feFuncB"].map((f) => svgEl(f, { type: "table", tableValues: "0 1" }))
     );
-    const across = table(0, stash ? `${out}_0` : `${raw}_x`), down = table(1, stash ? `${out}_1` : `${raw}_y`);
-    const cover = channels === 3 ? table(2, stash ? `${out}_2` : `${out}_c`) : null;
-    const nodes = [...images2, across, down, ...cover ? [cover] : []];
-    if (!stash) nodes.push(...joinNodes(`${raw}_x`, `${raw}_y`, cover ? `${out}_c` : null, out));
+    const across = table(0, `${raw}_x`), down = table(1, `${raw}_y`);
+    const cover = channels === 3 ? table(2, `${out}_c`) : null;
+    const nodes = [...images2, across, down, ...cover ? [cover] : [], ...joinNodes(`${raw}_x`, `${raw}_y`, cover ? `${out}_c` : null, out)];
     return { images: images2, nodes, tables: [across, down], cover };
   }
   function joinNodes(across, down, cover, out) {
@@ -393,10 +392,6 @@ var LiquidGlass = (() => {
       svgEl("feComposite", { in: down, in2: `${out}_a`, operator: "in", result: out }),
       ...cover ? [svgEl("feColorMatrix", { in: cover, type: "matrix", values: ALPHA, result: `${out}_cover` })] : []
     ];
-  }
-  function stashNodes(out, channels) {
-    const shifts = Array.from({ length: channels }, (_, c) => svgEl("feOffset", { in: "SourceGraphic", dx: 0, dy: 0, result: `${out}s${c}` }));
-    return { shifts, nodes: [...shifts, ...joinNodes(`${out}s0`, `${out}s1`, channels === 3 ? `${out}s2` : null, out)] };
   }
   function encodeTables(tableX, tableY, bias) {
     const at = (t, u) => {
@@ -456,7 +451,7 @@ var LiquidGlass = (() => {
     const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
     const webkit = !isChromium && /AppleWebKit\//.test(ua);
     const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
-    return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit };
+    return detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit };
   }
   function chromium() {
     if (typeof navigator === "undefined") return false;
@@ -2549,7 +2544,6 @@ ${inner}
   var MAP_PIXELS = 4096;
   var FINE_MAP_PIXELS = 65536;
   var mapScale = (w, h, moving, fine = false) => Math.min(Math.max(Math.sqrt((fine ? FINE_MAP_PIXELS : MAP_PIXELS) / (w * h)), 0.08), fine ? Math.max(devicePixelRatio, 2) : 0.5) / (moving ? 2 : 1);
-  var EDGE = 2;
   var MAC_FILL_SIGMA = 15.6;
   var MAC_FILL_OPACITY = 0.675;
   var fillAlpha = (s) => `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 ${+(MAC_FILL_OPACITY * s).toFixed(4)} 0`;
@@ -2839,8 +2833,7 @@ ${inner}
      * surface (images in the element's box), glass with glass inside (it paints on a layer of its own), or no map yet.
      * `key`: the key light's image and its pixels, which the group draws over its own layer for each member.
      * `filters` are the element's own filter elements (the group copies them), `images` its map's (a grey per channel),
-     * `side` how far the map is stashed beside the element, `margin` how far the filters reach past it (and `right`, past
-     * its right side, which can be further).
+     * `margin` how far the filters reach past it (and `right`, past its right side, which can be further).
      */
     batchSource() {
       const o = this.options;
@@ -2853,9 +2846,7 @@ ${inner}
         filters: this.pre ? [this.pre, this.main] : [this.main],
         images: map.images,
         tables: map.tables,
-        shifts: map.shifts,
         key: this.key && this.keyPixels ? { image: this.key.image, pixels: this.keyPixels } : null,
-        side: map.shifts.length ? -Number(map.shifts[0].getAttribute("dx")) : 0,
         margin: -Number(first.getAttribute("x")),
         right: Number(first.getAttribute("width")) - this.w + Number(first.getAttribute("x")),
         grid: this.mapGrid,
@@ -3068,9 +3059,9 @@ ${inner}
       }
       const region = { filterUnits: "userSpaceOnUse", primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB", x: 0, y: 0, width: 1, height: 1 };
       const fringe = o.chromAberration > 0;
-      const stash = fringe && engine().stash;
-      const first = svgEl("filter", { ...region, id: stash ? `${this.id}a` : this.id });
-      const second = stash ? svgEl("filter", { ...region, id: this.id }) : first;
+      const chain = fringe && engine().backdrop;
+      const first = svgEl("filter", { ...region, id: chain ? `${this.id}a` : this.id });
+      const second = chain ? svgEl("filter", { ...region, id: this.id }) : first;
       let src = "SourceGraphic";
       if (o.blurAmount > 0) {
         const edgeMode = mirrored ? "none" : "duplicate";
@@ -3121,24 +3112,13 @@ ${inner}
       };
       const late = fringe && this.mixesColour();
       if (!late) src = colourInto(first, src);
-      const mergeNodes = [svgEl("feMergeNode", { in: src })];
+      if (chain) src = "SourceGraphic";
       if (mirrored) {
-        this.maps.push({ images: [], tables: null, cover: null, shifts: [], rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+        this.maps.push({ images: [], tables: null, cover: null, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
       } else {
-        const { images: images2, nodes, tables, cover } = mapNodes("map0raw", stash ? "side0" : "map0", this.isFree() ? 3 : 2, stash);
-        first.append(...nodes);
-        let shifts = [];
-        if (stash) {
-          images2.forEach((_, c) => mergeNodes.push(svgEl("feMergeNode", { in: `side0_${c}` })));
-          const stashed = stashNodes("map0", images2.length);
-          shifts = stashed.shifts;
-          second.append(...stashed.nodes);
-        }
-        this.maps.push({ images: images2, tables, cover, shifts, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
-      }
-      if (stash) {
-        first.append(svgEl("feMerge", {}, ...mergeNodes));
-        src = "SourceGraphic";
+        const { images: images2, nodes, tables, cover } = mapNodes("map0raw", "map0", this.isFree() ? 3 : 2);
+        second.append(...nodes);
+        this.maps.push({ images: images2, tables, cover, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
       }
       const pass = (result, channel, map) => {
         if (mirrored) {
@@ -3153,7 +3133,7 @@ ${inner}
         return [source2, node];
       };
       if (fringe) {
-        if (!mirrored) this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: stash ? "map0s1" : "map0raw_y", type: "matrix", values: downScale(1), result: `${m}_d` }));
+        if (!mirrored) this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: "map0raw_y", type: "matrix", values: downScale(1), result: `${m}_d` }));
         this.fringeMaps.forEach((n, i) => second.append(n, svgEl("feComposite", { in: n.getAttribute("result"), in2: "map0_a", operator: "in", result: ["mapr", "mapb"][i] })));
         ["r", "g", "b"].forEach((ch, k) => second.append(
           ...pass(`${ch}0`, k, ["mapr", "map0", "mapb"][k]),
@@ -3203,7 +3183,7 @@ ${inner}
         second.append(svgEl("feComposite", { in: out, in2: "map0_cover", operator: "in" }));
       }
       if (source) {
-        this.pre = stash ? first : null;
+        this.pre = chain ? first : null;
         this.main = second;
         this.filterCss = "none";
         this.gl ??= new GlGlass({
@@ -3225,7 +3205,7 @@ ${inner}
         return;
       }
       const defs2 = filterDefs();
-      if (stash) {
+      if (chain) {
         defs2.append(first, second);
         this.pre = first;
         this.main = second;
@@ -3367,26 +3347,18 @@ ${inner}
       if (now || !this.mapKey) this.draw();
       else this.settleTimer = window.setTimeout(() => this.draw(), SETTLE);
     }
-    /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
+    /** Size the filters, and put the maps where they go: past the element by their margin. */
     place() {
-      const { w, h } = this, m = this.margin;
-      for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
+      const { w, h } = this, m = this.margin, filters = [this.pre, this.main].filter((f) => !!f);
+      for (const f of filters) setAttrs(f, { x: 0, y: 0, width: w, height: h });
       if (this.surface) for (const image2 of this.surface.images) setAttrs(image2, { x: 0, y: 0, width: w, height: h });
       if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
       if (!this.maps.length) return;
       const r = this.region.w ? this.region : { x: 0, y: 0, w, h };
       const rect = this.mapRect ?? { x: -m, y: -m, w: r.w + 2 * m, h: r.h + 2 * m };
       const left = Math.ceil(Math.max(m, -(r.x + rect.x)) - 1e-6), right = Math.ceil(Math.max(m, r.x + rect.x + rect.w - w) - 1e-6);
-      const e = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.reach) - 1e-6);
-      if (this.pre) setAttrs(this.main, { x: -EDGE, y: -EDGE, width: w + EDGE + Math.max(EDGE, this.reach), height: h + 2 * EDGE });
-      const stashed = !!this.pre, slot = Math.ceil(w + left + e) + 8;
-      const channels = this.maps[0].images.length;
-      this.maps.forEach((map, i) => map.images.forEach((image2, c) => {
-        const side = stashed ? slot * (i * channels + c + 1) : 0;
-        setAttrs(image2, { x: side + r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
-        if (map.shifts[c]) setAttrs(map.shifts[c], { dx: -side });
-      }));
-      if (!engine().stash) {
+      for (const map of this.maps) for (const image2 of map.images) setAttrs(image2, { x: r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
+      if (!engine().backdrop) {
         const dpr = devicePixelRatio || 1;
         for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
         const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
@@ -3395,13 +3367,17 @@ ${inner}
         this.mirror?.setSize(w, h, g);
         return;
       }
-      if (this.options.bevelMode === 4 && !stashed) {
+      if (this.options.bevelMode === 4) {
         const tail = Math.ceil(2 * Math.max(this.frost(), this.filled() ? MAC_FILL_SIGMA : 0));
         const s = Math.ceil(Math.max(left, -(r.y + rect.y), r.y + rect.y + rect.h - h, tail) - 1e-6);
-        setAttrs(this.main, { x: -s, y: -s, width: w + s + Math.ceil(Math.max(right, this.reach, tail) - 1e-6), height: h + 2 * s });
+        for (const f of filters) setAttrs(f, { x: -s, y: -s, width: w + s + Math.ceil(Math.max(right, this.reach, tail) - 1e-6), height: h + 2 * s });
         return;
       }
-      setAttrs(this.pre ?? this.main, { x: -e, y: -e, width: (stashed ? slot * this.maps.length * channels : 0) + w + Math.max(right, this.reach) + e, height: h + 2 * e });
+      const e = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.reach) - 1e-6);
+      setAttrs(filters[0], { x: -e, y: -e, width: w + Math.max(right, this.reach) + e, height: h + 2 * e });
+      if (!this.pre) return;
+      const top = Math.ceil(Math.max(m, -(r.y + rect.y)) - 1e-6), bottom = Math.ceil(Math.max(m, r.y + rect.y + rect.h - h) - 1e-6);
+      setAttrs(this.main, { x: -left, y: -top, width: w + left + Math.max(right, this.reach), height: h + top + bottom });
     }
     /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
     cornerRadii() {
@@ -3619,7 +3595,7 @@ ${inner}
         chromium2.push({ scale, dx, dy, down });
         if (source) {
           node.setAttribute("scale", String(scale));
-          const at = engine().stash ? (v) => v : (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+          const at = engine().backdrop ? (v) => v : (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
           source.setAttribute("dx", String(at(dx)));
           source.setAttribute("dy", String(at(dy)));
         }
@@ -4313,7 +4289,6 @@ ${inner}
           for (const a of n.attributes) {
             const placedImage = src.images.includes(n) || n === src.key?.image;
             if (placedImage && (a.name === "x" || a.name === "y" || a.name === "width" || a.name === "height" || a.name === "href")) continue;
-            if (src.shifts.includes(n) && a.name === "dx") continue;
             if (src.tables.includes(n.parentNode) && a.name === "tableValues") continue;
             if (n.tagName === "feDisplacementMap" && a.name === "scale") {
               parts.push(`scale=${Number(a.value).toFixed(2)}`);
@@ -4326,7 +4301,7 @@ ${inner}
       }
       const num = (a) => Number(src.images[0].getAttribute(a));
       const tables = src.tables.flatMap((t) => [...t.children].map((f) => f.getAttribute("tableValues"))).join("|");
-      return m.source = { key: parts.join(" "), tables, src, map: { x: num("x") - src.side, y: num("y"), w: num("width"), h: num("height") }, hrefs: src.images.map((im) => im.getAttribute("href")) };
+      return m.source = { key: parts.join(" "), tables, src, map: { x: num("x"), y: num("y"), w: num("width"), h: num("height") }, hrefs: src.images.map((im) => im.getAttribute("href")) };
     }
     /**
      * Whether the layer can draw this member's glass for it: nothing on the element that the glass would be painted
@@ -4410,7 +4385,7 @@ ${inner}
       const batch = inLayer.length > 1 ? inLayer : [];
       this.key = key;
       if (batch.length) {
-        const src = batch[0].source.src, id = `${key}|${src.side}|${devicePixelRatio}|${this.atlasId(atlas)}`;
+        const src = batch[0].source.src, id = `${key}|${devicePixelRatio}|${this.atlasId(atlas)}`;
         if (id !== this.rendered) {
           this.rendered = id;
           this.render(src, atlas);
@@ -4613,14 +4588,13 @@ ${inner}
         await predecode(keyUrl);
         if (this.destroyed) return;
       }
-      const mapMargin = Math.max(...looks2.map((l) => -l.source.map.y));
       if (!fixed && getComputedStyle(parent).position === "static" && looks2.every((l) => l.cs.position === "static" || l.cs.position === "relative")) {
         if (this.implicit && this.savedParentPosition === null && !canPosition(parent, new Set(looks2.map((l) => l.m.el)))) return;
         this.savedParentPosition ??= parent.style.position;
         parent.style.position = "relative";
       }
       const placed = /* @__PURE__ */ new Map();
-      this.atlas = { w, h, fixed, placed, classes: drawn, mapMargin, key: keyUrl };
+      this.atlas = { w, h, fixed, placed, classes: drawn, key: keyUrl };
       this.placeLayer(looks2[0].cs, fixed, x0, y0, w, h);
       const lr = this.layer.getBoundingClientRect();
       for (const l of looks2) {
@@ -4661,51 +4635,31 @@ ${inner}
         for (const a of own2.attributes) if (a.name !== "id") f.setAttribute(a.name, a.value);
         f.replaceChildren(...[...own2.children].map((n) => n.cloneNode(true)));
       });
+      const last = filters[filters.length - 1], own = [...src.filters[src.filters.length - 1].children];
+      if (src.key && atlas.key) {
+        setAttrs(last.children[own.indexOf(src.key.image)], { x: 0, y: 0, width: atlas.w, height: atlas.h, href: atlas.key });
+      }
       const ext = (f) => Math.max(0, ...atlas.classes.map(f));
       const e = Math.ceil(Math.max(src.margin, ext((c) => -c.x), ext((c) => -c.y), ext((c) => c.y + c.h - atlas.h)) - 1e-6);
-      const m = Math.ceil(Math.max(atlas.mapMargin, ext((c) => c.x + c.w - atlas.w)) - 1e-6);
-      let side = 0;
-      const stash = src.shifts.length > 0;
-      if (stash) {
-        side = Math.ceil(atlas.w + m + e) + 8;
-        const d = devicePixelRatio || 1;
-        for (let k = 0; k < 64 && Math.abs(side * d - Math.round(side * d)) > 1e-4; k++) side++;
-      }
-      const first = filters[0];
-      const own = [...src.filters[0].children], at = own.indexOf(src.images[0]);
-      const isOut = (n) => /^(map|side)\d+(_\d)?$/.test(n.getAttribute("result") ?? "");
-      const endAt = own.length - 1 - [...own].reverse().findIndex(isOut);
-      const raw = src.images[0].getAttribute("result").replace(/_0$/, ""), out = own[endAt].getAttribute("result").replace(/_\d$/, "");
+      const at = own.indexOf(src.images[0]);
+      const endAt = own.length - 1 - [...own].reverse().findIndex((n) => /^map\d+$/.test(n.getAttribute("result") ?? ""));
+      const raw = src.images[0].getAttribute("result").replace(/_0$/, ""), out = own[endAt].getAttribute("result");
       const channels = src.images.length, many = atlas.classes.length > 1;
       const nodes = [];
-      const merges = (stash ? Array.from({ length: channels }, (_, k) => `${out}_${k}`) : [out]).map((r) => svgEl("feMerge", { result: r }));
+      const merges = [out, `${out}_a`, `${raw}_y`].map((r) => svgEl("feMerge", { result: r }));
       atlas.classes.forEach((c, i) => {
-        const name = many ? `${out}_c${i}` : out;
-        const graph = mapNodes(`${raw}_${i}`, name, channels, stash);
-        graph.images.forEach((im, k) => setAttrs(im, { x: side * (stash ? k + 1 : 0) + c.x, y: c.y, width: c.w, height: c.h, href: c.urls[k] }));
+        const name = many ? `${out}_c${i}` : out, rawName = many ? `${raw}_${i}` : raw;
+        const graph = mapNodes(rawName, name, channels);
+        graph.images.forEach((im, k) => setAttrs(im, { x: c.x, y: c.y, width: c.w, height: c.h, href: c.urls[k] }));
         graph.tables.forEach((t, k) => t.replaceChildren(...[...c.tables[k].children].map((f) => f.cloneNode(true))));
         nodes.push(...graph.nodes);
-        merges.forEach((mg, k) => mg.append(svgEl("feMergeNode", { in: stash ? `${name}_${k}` : name })));
+        [name, `${name}_a`, `${rawName}_y`].forEach((r, k) => merges[k].append(svgEl("feMergeNode", { in: r })));
       });
       if (many) nodes.push(...merges);
-      const anchor = first.children[at];
-      for (const n of [...first.children].slice(at + 1, endAt + 1)) n.remove();
+      const anchor = last.children[at];
+      for (const n of [...last.children].slice(at + 1, endAt + 1)) n.remove();
       anchor.replaceWith(...nodes);
-      if (src.key && atlas.key) {
-        const at2 = [...src.filters[src.filters.length - 1].children].indexOf(src.key.image);
-        setAttrs(filters[filters.length - 1].children[at2], { x: 0, y: 0, width: atlas.w, height: atlas.h, href: atlas.key });
-      }
-      src.shifts.forEach((shift, k) => {
-        const shiftAt2 = [...src.filters[1].children].indexOf(shift);
-        filters[1].children[shiftAt2].setAttribute("dx", String(-side * (k + 1)));
-      });
-      if (wantPre) {
-        const edge = -Number(src.filters[1].getAttribute("x"));
-        setAttrs(this.main, { x: -edge, y: -edge, width: atlas.w + edge + Math.max(edge, e), height: atlas.h + 2 * edge });
-        setAttrs(this.pre, { x: -e, y: -e, width: side * channels + atlas.w + m + e, height: atlas.h + 2 * e });
-      } else {
-        setAttrs(this.main, { x: -e, y: -e, width: atlas.w + e + Math.max(e, Math.ceil(src.right - 1e-6)), height: atlas.h + 2 * e });
-      }
+      for (const f of filters) setAttrs(f, { x: -e, y: -e, width: atlas.w + e + Math.max(e, Math.ceil(src.right - 1e-6)), height: atlas.h + 2 * e });
     }
   };
   var atlasCount = 0;

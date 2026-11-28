@@ -67,19 +67,14 @@ export function greyDataURL(p: Pixels, channel: number): string {
  * as a grey; together they're `out`, read by a displacement with xChannelSelector A, yChannelSelector R, a scale of 4 ×
  * the largest shift, and its source moved right by a quarter of the scale. A free shape's coverage (`raw`_2, a grey
  * too) goes through its own table into `out`_cover.
- *
- * `stash`: the map is stashed beside the element in this filter's output for the next filter to read (stashNodes),
- * which carries neither alpha (merged over the backdrop, it's lost) nor colour (it's converted on the way): each
- * channel is left as an opaque grey of its own, `out`_0, `out`_1 (and `out`_2), each where its image is.
  */
-export function mapNodes(raw: string, out: string, channels: 2 | 3, stash = false) {
+export function mapNodes(raw: string, out: string, channels: 2 | 3) {
   const images = Array.from({ length: channels }, (_, c) => svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: `${raw}_${c}` }));
   const table = (c: number, result: string) => svgEl('feComponentTransfer', { in: `${raw}_${c}`, result },
     ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table', tableValues: '0 1' })));
-  const across = table(0, stash ? `${out}_0` : `${raw}_x`), down = table(1, stash ? `${out}_1` : `${raw}_y`);
-  const cover = channels === 3 ? table(2, stash ? `${out}_2` : `${out}_c`) : null;
-  const nodes: Element[] = [...images, across, down, ...(cover ? [cover] : [])];
-  if (!stash) nodes.push(...joinNodes(`${raw}_x`, `${raw}_y`, cover ? `${out}_c` : null, out));
+  const across = table(0, `${raw}_x`), down = table(1, `${raw}_y`);
+  const cover = channels === 3 ? table(2, `${out}_c`) : null;
+  const nodes = [...images, across, down, ...(cover ? [cover] : []), ...joinNodes(`${raw}_x`, `${raw}_y`, cover ? `${out}_c` : null, out)];
   return { images, nodes, tables: [across, down] as [SVGFEComponentTransferElement, SVGFEComponentTransferElement], cover };
 }
 
@@ -91,15 +86,6 @@ function joinNodes(across: string, down: string, cover: string | null, out: stri
     svgEl('feComposite', { in: down, in2: `${out}_a`, operator: 'in', result: out }),
     ...(cover ? [svgEl('feColorMatrix', { in: cover, type: 'matrix', values: ALPHA, result: `${out}_cover` })] : []),
   ];
-}
-
-/**
- * A stashed map (mapNodes with `stash`), read back from beside the element in the next filter: each channel moved
- * into place (`shifts`, whose dx the caller sets) and joined into what a displacement reads.
- */
-export function stashNodes(out: string, channels: 2 | 3) {
-  const shifts = Array.from({ length: channels }, (_, c) => svgEl('feOffset', { in: 'SourceGraphic', dx: 0, dy: 0, result: `${out}s${c}` }));
-  return { shifts, nodes: [...shifts, ...joinNodes(`${out}s0`, `${out}s1`, channels === 3 ? `${out}s2` : null, out)] };
 }
 
 /**
@@ -199,11 +185,10 @@ export function installStyles() {
  *
  * `backdrop`: `backdrop-filter: url(#svg-filter)` bends what's behind the element. Chromium (and so Electron) does;
  * Safari and Firefox accept the syntax but draw nothing, so there the glass runs the same filter as a CSS `filter` over
- * a copy of what's behind it (mirror.ts).
- *
- * `stash`: chaining two filters, so that a map the fringe's three passes read is drawn once, pays. Chromium sends a
- * filter to the GPU as a tree and draws a node once per read, and a filter there reads past its region; WebKit clips
- * a filter's input to its region, so a map stashed beside the element is gone by the next filter.
+ * a copy of what's behind it (mirror.ts). Where it bends, the filter is drawn as Chromium's compositor draws it: a
+ * filter goes to the GPU as a tree, a node drawn once per read, so the fringe's three passes read a backdrop smoothed
+ * once in a filter of its own, chained before theirs; a filter reads past its region; and an image is moved by a whole
+ * device pixel.
  *
  * `read`: the whole device pixel the browser's feDisplacementMap reads for a shift of v px (measured with maps of a
  * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
@@ -227,7 +212,6 @@ export function installStyles() {
  */
 export interface Engine {
   backdrop: boolean;
-  stash: boolean;
   read: (v: number) => number;
   nudge: number;
   oddBlur: boolean;
@@ -242,7 +226,7 @@ export function engine(): Engine {
   const backdrop = isChromium && !(globalThis as { LIQUID_GLASS_MIRROR?: boolean }).LIQUID_GLASS_MIRROR;
   const webkit = !isChromium && /AppleWebKit\//.test(ua);
   const read = isChromium ? (v: number) => Math.floor(v + 0.5) : webkit ? (v: number) => Math.trunc(v + 0.5) : Math.trunc;
-  return (detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit });
+  return (detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit });
 }
 
 function chromium(): boolean {

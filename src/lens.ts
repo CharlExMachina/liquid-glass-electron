@@ -8,8 +8,9 @@
 // Chromium runs every node of every glass's filter again on every frame anything on the page changes, and a node read
 // twice is computed twice (the filter graph is sent to the GPU process as a tree). Colour fringing bends each channel
 // separately, three passes that all read the smoothed backdrop and the map; so with fringing there are two filters,
-// chained: the first smooths the backdrop and draws the map beside it, and the second reads both from its input,
-// which costs nothing to read again.
+// chained: the first smooths the backdrop, and the second bends its output, which costs nothing to read again. The map
+// is drawn in the second, once for each pass: since Chromium 158, a displacement whose map is read from the backdrop,
+// or from the output of the filter before it, bends nothing (fe_displacement_map.cc).
 //
 // The map is one small image of the whole element: per axis, a value laid out linearly in distance from the edge,
 // which stretching reproduces exactly, and a lookup table (feComponentTransfer) that turns it into the bevel's steep
@@ -18,7 +19,7 @@
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
 import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
-import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, svgEl, toDataURL } from './dom.ts';
+import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, svgEl, toDataURL } from './dom.ts';
 import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
 import { Mirror } from './mirror.ts';
@@ -31,8 +32,6 @@ import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIV
 const MAP_PIXELS = 4096, FINE_MAP_PIXELS = 65536;
 const mapScale = (w: number, h: number, moving: boolean, fine = false) =>
   Math.min(Math.max(Math.sqrt((fine ? FINE_MAP_PIXELS : MAP_PIXELS) / (w * h)), 0.08), fine ? Math.max(devicePixelRatio, 2) : 0.5) / (moving ? 2 : 1);
-// How far filter 2's region reaches past the element, px (less than any map's margin: see place())
-const EDGE = 2;
 // macOS's blur fill: its radius (8) as a Gaussian here, px, and its opacity (see filled)
 const MAC_FILL_SIGMA = 15.6, MAC_FILL_OPACITY = 0.675;
 const fillAlpha = (s: number) => `1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 ${+(MAC_FILL_OPACITY * s).toFixed(4)} 0`;
@@ -138,7 +137,7 @@ export class Lens {
   private main: SVGFilterElement | null = null;
   // the map (drawn for refraction 1: the shift is linear in it, so a scale stands for it); bending a copy of the page,
   // its pixels and its tables' bytes, which the passes' own maps are worked out from (see bendExactly)
-  private maps: { images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement] | null; cover: SVGFEComponentTransferElement | null; shifts: SVGFEOffsetElement[]; rimPx: number; zero: { x: number; y: number }; source: { pixels: Pixels; across: Uint8Array; down: Uint8Array; cover: Uint8Array | null } | null }[] = [];
+  private maps: { images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement] | null; cover: SVGFEComponentTransferElement | null; rimPx: number; zero: { x: number; y: number }; source: { pixels: Pixels; across: Uint8Array; down: Uint8Array; cover: Uint8Array | null } | null }[] = [];
   private colour: SVGFEColorMatrixElement | null = null;
   // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed;
   // bending a copy of the page, the luma as a grey of its own (see build)
@@ -404,10 +403,9 @@ export class Lens {
    * surface (images in the element's box), glass with glass inside (it paints on a layer of its own), or no map yet.
    * `key`: the key light's image and its pixels, which the group draws over its own layer for each member.
    * `filters` are the element's own filter elements (the group copies them), `images` its map's (a grey per channel),
-   * `side` how far the map is stashed beside the element, `margin` how far the filters reach past it (and `right`, past
-   * its right side, which can be further).
+   * `margin` how far the filters reach past it (and `right`, past its right side, which can be further).
    */
-  batchSource(): { filters: SVGFilterElement[]; images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; shifts: SVGFEOffsetElement[]; side: number; margin: number; right: number; grid: MapGrid; mapMargin: number; key: { image: SVGFEImageElement; pixels: Pixels } | null } | null {
+  batchSource(): { filters: SVGFilterElement[]; images: SVGFEImageElement[]; tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement]; margin: number; right: number; grid: MapGrid; mapMargin: number; key: { image: SVGFEImageElement; pixels: Pixels } | null } | null {
     const o = this.options;
     if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
     if (this.keyed() && (!this.key || !this.keyPixels)) return null;
@@ -416,9 +414,8 @@ export class Lens {
     const first = this.pre ?? this.main;
     return {
       filters: this.pre ? [this.pre, this.main] : [this.main],
-      images: map.images, tables: map.tables, shifts: map.shifts,
+      images: map.images, tables: map.tables,
       key: this.key && this.keyPixels ? { image: this.key.image, pixels: this.keyPixels } : null,
-      side: map.shifts.length ? -Number(map.shifts[0].getAttribute('dx')) : 0,
       margin: -Number(first.getAttribute('x')),
       right: Number(first.getAttribute('width')) - this.w + Number(first.getAttribute('x')),
       grid: this.mapGrid, mapMargin: this.margin,
@@ -660,10 +657,11 @@ export class Lens {
 
     const region = { filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse', 'color-interpolation-filters': 'sRGB', x: 0, y: 0, width: 1, height: 1 };
     const fringe = o.chromAberration > 0;
-    // with fringing, the map is drawn in a filter of its own for the passes to read, where that pays (dom.ts: engine)
-    const stash = fringe && engine().stash;
-    const first = svgEl('filter', { ...region, id: stash ? `${this.id}a` : this.id });
-    const second = stash ? svgEl('filter', { ...region, id: this.id }) : first;
+    // with fringing, the backdrop is smoothed in a filter of its own for the passes to read, where that pays (dom.ts:
+    // engine)
+    const chain = fringe && engine().backdrop;
+    const first = svgEl('filter', { ...region, id: chain ? `${this.id}a` : this.id });
+    const second = chain ? svgEl('filter', { ...region, id: this.id }) : first;
 
     // The backdrop: smoothing or frost, liquidglass's micro-noise, and colour. The colour comes last: Skia folds a
     // colour matrix into the next node that samples once per pixel (the bend, the merge), but in front of a kernel that
@@ -745,28 +743,17 @@ export class Lens {
     // and here is cheaper.
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
+    // chained, filter 2 bends filter 1's output
+    if (chain) src = 'SourceGraphic';
 
-    // The map: the image and its lookup tables; stashed, beside the element in filter 1's output, which filter 2 reads
-    // from there. Where the glass bends a copy of the page, each pass reads a map of its own instead, drawn for it,
-    // with a free shape's coverage in blue (see bendExactly).
-    const mergeNodes = [svgEl('feMergeNode', { in: src })];
+    // The map: the image and its lookup tables, in the filter that bends. Where the glass bends a copy of the page,
+    // each pass reads a map of its own instead, drawn for it, with a free shape's coverage in blue (see bendExactly).
     if (mirrored) {
-      this.maps.push({ images: [], tables: null, cover: null, shifts: [], rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+      this.maps.push({ images: [], tables: null, cover: null, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
     } else {
-      const { images, nodes, tables, cover } = mapNodes('map0raw', stash ? 'side0' : 'map0', this.isFree() ? 3 : 2, stash);
-      first.append(...nodes);
-      let shifts: SVGFEOffsetElement[] = [];
-      if (stash) {
-        images.forEach((_, c) => mergeNodes.push(svgEl('feMergeNode', { in: `side0_${c}` })));
-        const stashed = stashNodes('map0', images.length as 2 | 3);
-        shifts = stashed.shifts;
-        second.append(...stashed.nodes);
-      }
-      this.maps.push({ images, tables, cover, shifts, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
-    }
-    if (stash) {
-      first.append(svgEl('feMerge', {}, ...mergeNodes));
-      src = 'SourceGraphic';
+      const { images, nodes, tables, cover } = mapNodes('map0raw', 'map0', this.isFree() ? 3 : 2);
+      second.append(...nodes);
+      this.maps.push({ images, tables, cover, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
     }
 
     // a displacement, and its source moved by the quarter of its scale that the map's across channel starts from (see
@@ -788,10 +775,9 @@ export class Lens {
       // macOS's fringe (see FRINGE): each channel is bent by its own amount along the lens's shift, blue the furthest
       // across and red the furthest down, then they're added up (an additive blend, the cheapest way Chromium has to add
       // two images). What macOS adds and takes off falls off from the rim as the lens's shift does, so red's and blue's
-      // maps are the lens's, their down greys scaled (see applyStrength) from its down table's (or the stashed one) while
-      // it's opaque (scaled once it's joined, under alpha, a byte of it would be up to two of the shift), and joined
-      // with its across.
-      if (!mirrored) this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: stash ? 'map0s1' : 'map0raw_y', type: 'matrix', values: downScale(1), result: `${m}_d` }));
+      // maps are the lens's, their down greys scaled (see applyStrength) from its down table's while it's opaque (scaled
+      // once it's joined, under alpha, a byte of it would be up to two of the shift), and joined with its across.
+      if (!mirrored) this.fringeMaps = ['mapr', 'mapb'].map((m) => svgEl('feColorMatrix', { in: 'map0raw_y', type: 'matrix', values: downScale(1), result: `${m}_d` }));
       this.fringeMaps.forEach((n, i) => second.append(n, svgEl('feComposite', { in: n.getAttribute('result')!, in2: 'map0_a', operator: 'in', result: ['mapr', 'mapb'][i] })));
       ['r', 'g', 'b'].forEach((ch, k) => second.append(...pass(`${ch}0`, k, ['mapr', 'map0', 'mapb'][k]),
         svgEl('feColorMatrix', { in: `${ch}0`, type: 'matrix', values: KEEP[k], result: ch })));
@@ -842,7 +828,7 @@ export class Lens {
 
     if (source) {
       // the shader's glass: the nodes above stay out of the document
-      this.pre = stash ? first : null;
+      this.pre = chain ? first : null;
       this.main = second;
       this.filterCss = 'none';
       this.gl ??= new GlGlass({
@@ -864,7 +850,7 @@ export class Lens {
       return;
     }
     const defs = filterDefs();
-    if (stash) {
+    if (chain) {
       defs.append(first, second);
       this.pre = first;
       this.main = second;
@@ -1027,10 +1013,10 @@ export class Lens {
     else this.settleTimer = window.setTimeout(() => this.draw(), SETTLE);
   }
 
-  /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
+  /** Size the filters, and put the maps where they go: past the element by their margin. */
   private place() {
-    const { w, h } = this, m = this.margin;
-    for (const f of [this.pre, this.main]) if (f) setAttrs(f, { x: 0, y: 0, width: w, height: h });
+    const { w, h } = this, m = this.margin, filters = [this.pre, this.main].filter((f): f is SVGFilterElement => !!f);
+    for (const f of filters) setAttrs(f, { x: 0, y: 0, width: w, height: h });
     if (this.surface) for (const image of this.surface.images) setAttrs(image, { x: 0, y: 0, width: w, height: h });
     if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
     if (!this.maps.length) return;
@@ -1039,25 +1025,10 @@ export class Lens {
     const rect = this.mapRect ?? { x: -m, y: -m, w: r.w + 2 * m, h: r.h + 2 * m };
     // (in whole px: a region with a fractional edge costs Skia another pass)
     const left = Math.ceil(Math.max(m, -(r.x + rect.x)) - 1e-6), right = Math.ceil(Math.max(m, r.x + rect.x + rect.w - w) - 1e-6);
-    // The rim samples the backdrop up to `reach` px past the edge: filter 1, which smooths it, reaches that far, and
-    // the stashed maps sit beyond. Filter 2 reads all of filter 1's output whatever its own region, which only has to
-    // cover the element (and a little more, for its antialiased edge), and to the right as far as the displacement
-    // reads its moved source (see mapNodes): each shifted read of a stashed map then falls inside the map's own
-    // margin, and Skia samples it in place. A read that reached past filter 1's region would be copied out first, a
-    // pass per read.
-    const e = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.reach) - 1e-6);
-    if (this.pre) setAttrs(this.main!, { x: -EDGE, y: -EDGE, width: w + EDGE + Math.max(EDGE, this.reach), height: h + 2 * EDGE });
-    const stashed = !!this.pre, slot = Math.ceil(w + left + e) + 8;
-    // stashed, each channel of each map has a slot of its own
-    const channels = this.maps[0].images.length;
-    this.maps.forEach((map, i) => map.images.forEach((image, c) => {
-      const side = stashed ? slot * (i * channels + c + 1) : 0;
-      setAttrs(image, { x: side + r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
-      if (map.shifts[c]) setAttrs(map.shifts[c], { dx: -side });
-    }));
+    for (const map of this.maps) for (const image of map.images) setAttrs(image, { x: r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
     // An image's rectangle is also its region, which Chromium clips to the filter's before fitting the image in it:
     // the filter that draws the maps reaches past the element by the margin too.
-    if (!engine().stash) {
+    if (!engine().backdrop) {
       // Each pass's own map covers the element, a pixel per device pixel (bendExactly).
       const dpr = devicePixelRatio || 1;
       for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
@@ -1076,16 +1047,24 @@ export class Lens {
       this.mirror?.setSize(w, h, g);
       return;
     }
-    if (this.options.bevelMode === 4 && !stashed) {
-      // macOS's lens only samples inward: past the left, top and bottom the filter reaches only as far as the map and
+    if (this.options.bevelMode === 4) {
+      // macOS's lens only samples inward: past the left, top and bottom the filters reach only as far as the map and
       // the frosts' tails do (2σ, at full strength, so a tween of it doesn't move the region); only to the right as far
       // as the displacement reads its moved source. A reach on every side would treble the region.
       const tail = Math.ceil(2 * Math.max(this.frost(), this.filled() ? MAC_FILL_SIGMA : 0));
       const s = Math.ceil(Math.max(left, -(r.y + rect.y), r.y + rect.y + rect.h - h, tail) - 1e-6);
-      setAttrs(this.main!, { x: -s, y: -s, width: w + s + Math.ceil(Math.max(right, this.reach, tail) - 1e-6), height: h + 2 * s });
+      for (const f of filters) setAttrs(f, { x: -s, y: -s, width: w + s + Math.ceil(Math.max(right, this.reach, tail) - 1e-6), height: h + 2 * s });
       return;
     }
-    setAttrs((this.pre ?? this.main)!, { x: -e, y: -e, width: (stashed ? slot * this.maps.length * channels : 0) + w + Math.max(right, this.reach) + e, height: h + 2 * e });
+    // The rim samples the backdrop up to `reach` px past the edge, and the displacement reads its moved source as far to
+    // the right (see mapNodes): the filter that smooths it reaches that far.
+    const e = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.reach) - 1e-6);
+    setAttrs(filters[0], { x: -e, y: -e, width: w + Math.max(right, this.reach) + e, height: h + 2 * e });
+    if (!this.pre) return;
+    // Filter 2 reads all of filter 1's output whatever its own region, which only has to hold the maps, and reach to the
+    // right as far as the displacement reads its moved source.
+    const top = Math.ceil(Math.max(m, -(r.y + rect.y)) - 1e-6), bottom = Math.ceil(Math.max(m, r.y + rect.y + rect.h - h) - 1e-6);
+    setAttrs(this.main!, { x: -left, y: -top, width: w + left + Math.max(right, this.reach), height: h + top + bottom });
   }
 
   /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
@@ -1321,7 +1300,7 @@ export class Lens {
         node.setAttribute('scale', String(scale));
         // (Chromium moves an image by a whole device pixel, the nearest; WebKit resamples it between two, which over
         // text is 0.6 levels: outside Chromium, the move is to the nearest device pixel)
-        const at = engine().stash ? (v: number) => v : (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+        const at = engine().backdrop ? (v: number) => v : (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio;
         source.setAttribute('dx', String(at(dx)));
         source.setAttribute('dy', String(at(dy)));
       }

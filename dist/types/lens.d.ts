@@ -126,15 +126,12 @@ export declare class Lens {
      * surface (images in the element's box), glass with glass inside (it paints on a layer of its own), or no map yet.
      * `key`: the key light's image and its pixels, which the group draws over its own layer for each member.
      * `filters` are the element's own filter elements (the group copies them), `images` its map's (a grey per channel),
-     * `side` how far the map is stashed beside the element, `margin` how far the filters reach past it (and `right`, past
-     * its right side, which can be further).
+     * `margin` how far the filters reach past it (and `right`, past its right side, which can be further).
      */
     batchSource(): {
         filters: SVGFilterElement[];
         images: SVGFEImageElement[];
         tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement];
-        shifts: SVGFEOffsetElement[];
-        side: number;
         margin: number;
         right: number;
         grid: MapGrid;
@@ -215,7 +212,7 @@ export declare class Lens {
     /** The shape changed (a container's members moved): draw it again now. */
     reshape(): void;
     private layout;
-    /** Size the filters, and put the maps where they go: past the element by their margin, and beside it when stashed. */
+    /** Size the filters, and put the maps where they go: past the element by their margin. */
     private place;
     /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
     private cornerRadii;
