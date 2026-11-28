@@ -48,8 +48,9 @@ const pids = (pattern) => {
 async function connect(url) {
   const ws = new WebSocket(url);
   await new Promise((ok, fail) => {
-    ws.onopen = ok;
-    ws.onerror = () => fail(new Error(`can't connect to ${url}`));
+    const timer = setTimeout(() => (ws.close(), fail(new Error(`no WebSocket handshake from ${url} within ${ANSWER_MS / 1000} s`))), ANSWER_MS);
+    ws.onopen = () => (clearTimeout(timer), ok());
+    ws.onerror = () => (clearTimeout(timer), fail(new Error(`can't connect to ${url}`)));
   });
   let id = 0;
   const pending = new Map();
