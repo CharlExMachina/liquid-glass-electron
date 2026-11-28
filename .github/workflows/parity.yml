@@ -31,7 +31,11 @@ jobs:
       - run: pnpm bundle
       - name: Chrome, Firefox, and Safari's WebDriver
         run: |
-          [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || brew install --cask google-chrome
+          # the current stable Chrome, and no update of it while the gate runs (the image's Chrome updated itself halfway
+          # through a run, and the gate fails when Chrome changes under it)
+          brew install --cask --force google-chrome
+          for d in "" sudo; do $d launchctl list | awk 'tolower($3) ~ /google/ {print $3}' | xargs -n1 $d launchctl remove || true; done
+          sudo pkill -f -i "GoogleUpdater|GoogleSoftwareUpdate|Keystone" || true
           [ -x /Applications/Firefox.app/Contents/MacOS/firefox ] || brew install --cask firefox
           # LaunchServices opens Firefox (the gate captures its window); a quarantined app waits on Gatekeeper first
           xattr -l /Applications/Firefox.app

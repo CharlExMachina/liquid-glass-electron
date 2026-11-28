@@ -249,6 +249,10 @@ server.close();
 
 const refs = await Promise.all([...references].map(async ([dpr, p]) => ({ dpr, ...(await p.catch(() => ({}))) })));
 const problems = [];
+// Chrome updates itself on a Mac (it did, from 151 to 158, halfway through a run on GitHub's runner): references drawn
+// by two Chromes can't be compared
+const chromes = new Set([...refs, ...results.filter((r) => r.name === 'chrome')].map((r) => r.version).filter(Boolean));
+if (chromes.size > 1) problems.push(`Chrome changed during the run (${[...chromes].join(', ')}): it updated itself`);
 for (const r of refs) if (r.form && !r.form.ok) problems.push(`chrome at ${r.dpr}×: the overlay's form didn't see the typing and the click (${JSON.stringify(r.form)})`);
 for (const r of results) {
   if (r.error) problems.push(`${r.name}${r.dpr ? ` at ${r.dpr}×` : ''}: ${r.error}`);
