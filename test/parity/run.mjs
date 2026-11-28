@@ -1,0 +1,286 @@
+// test:parity: the glass must look the same in Chrome, Safari and Firefox, over the live DOM, with no backdropSource.
+//
+// Chrome is the reference. Every case of cases.js is drawn in each browser twice: the dashboard with the case's glass,
+// and the same dashboard without it. Each is captured through the browser's own driver (browsers.mjs), in sRGB, and
+// compared with Chrome's at the same device pixel ratio (Safari and Firefox draw at their display's; Chrome's reference
+// is drawn at it), inside the glass: the mean |difference| per channel (0..255), the same within 10 px of the edge
+// (rim), and the share of pixels off by more than 48. Without glass the browsers already differ (text, images,
+// gradients): that's the noise floor, measured in the same box. A case passes when its glass is no further from
+// Chrome's than its floor plus TOLERANCE, in every measure. The registration overlay's form, inside its glass, is
+// typed into and clicked in every browser, and the page must have seen both.
+//
+// On a Mac only (Safari). Firefox runs in a window, captured by the window server, which needs Screen Recording
+// permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
+//
+//   pnpm test:parity                     every case in Chrome, Safari and Firefox
+//   pnpm test:parity --self-check        Safari and Firefox bend half as much again; fails unless every case catches it
+//   pnpm test:parity --browsers=chrome,firefox    only these (local iteration; CI refuses it). Chrome alone is Chrome
+//                                        against a second Chrome, at 1× and 2×: the harness's own sanity check
+//   pnpm test:parity --case=bevel0,overlay        only these cases (local iteration; CI refuses it)
+//
+// test/parity/out/ (the self-check's: out/self-check/): per case and browser, Chrome's glass, the browser's, their
+// difference and the floor's (×4), and summary.md.
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import { BROWSERS, until } from './browsers.mjs';
+import { CASES, SCENE, clipOf } from './cases.js';
+import { crop, decodePng, encodePng } from './png.mjs';
+
+// How much further from Chrome's the glass may be than the same box without glass, per measure (levels of 255, and
+// points of %). See the PR that added this gate for what was measured.
+const TOLERANCE = { mean: 1.0, rim: 2.0, outliers: 0.5 };
+const MEASURES = Object.keys(TOLERANCE);
+const REQUIRED = ['chrome', 'safari', 'firefox'];
+// the device pixel ratios Chrome against Chrome runs at (Safari and Firefox are at their display's)
+const DPRS = [1, 2];
+const TYPED = 'ada@example.com';
+
+const ROOT = resolve(import.meta.dirname, '../..');
+const argv = process.argv.slice(2);
+const arg = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const selfCheck = argv.includes('--self-check');
+const OUT = join(import.meta.dirname, 'out', selfCheck ? 'self-check' : '');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function stop(message) {
+  console.log(`FAIL ${message}`);
+  process.exit(1);
+}
+
+if (process.env.CI && (arg('browsers') || arg('case'))) stop('--browsers and --case are for local iteration: CI runs every browser and every case');
+const run = arg('browsers')?.split(',') ?? REQUIRED;
+for (const b of run) if (!BROWSERS[b]) stop(`no browser named ${b} (${REQUIRED.join(', ')})`);
+if (!run.includes('chrome')) stop('Chrome is the reference: --browsers must include chrome');
+const compared = run.length === 1 ? ['chrome'] : run.filter((b) => b !== 'chrome');
+const only = arg('case')?.split(',');
+for (const name of only ?? []) if (!CASES.some((c) => c.name === name)) stop(`no case named ${name}`);
+const cases = CASES.filter((c) => !only || only.includes(c.name));
+
+// ---------------------------------------------------------------- measuring
+
+/** Per pixel of a case's clip: 0 outside the glass or within 1.5 px of its edge, 1 inside, 2 inside and within 10 px of it. */
+function classes(mask, dpr) {
+  const { width: W, height: H, data } = mask, out = new Uint8Array(W * H);
+  const alpha = (i, j) => (i < 0 || j < 0 || i >= W || j >= H ? 0 : data[(j * W + i) * 4 + 3]);
+  const ring = (d) => {
+    const a = Math.round(d), b = Math.round(d / Math.SQRT2);
+    return [[-a, 0], [a, 0], [0, -a], [0, a], [-b, -b], [b, -b], [-b, b], [b, b]];
+  };
+  const inset = ring(1.5 * dpr), rim = ring(10 * dpr);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      if (alpha(i, j) < 255 || inset.some(([x, y]) => alpha(i + x, j + y) < 255)) continue;
+      out[j * W + i] = rim.some(([x, y]) => alpha(i + x, j + y) < 128) ? 2 : 1;
+    }
+  }
+  return out;
+}
+
+function measure(a, b, cls) {
+  let sum = 0, n = 0, rimSum = 0, rimN = 0, far = 0;
+  for (let p = 0; p < cls.length; p++) {
+    if (!cls[p]) continue;
+    let px = 0, s = 0;
+    for (let c = 0; c < 3; c++) {
+      const d = Math.abs(a.data[p * 4 + c] - b.data[p * 4 + c]);
+      s += d;
+      px = Math.max(px, d);
+    }
+    sum += s;
+    n++;
+    if (cls[p] === 2) {
+      rimSum += s;
+      rimN++;
+    }
+    if (px > 48) far++;
+  }
+  return { mean: sum / (n * 3), rim: rimN ? rimSum / (rimN * 3) : sum / (n * 3), outliers: (far / n) * 100 };
+}
+
+/** |a − b| × 4 per channel; outside the measured area, dimmed. */
+function difference(a, b, cls) {
+  const data = new Uint8Array(a.data.length);
+  for (let p = 0; p < cls.length; p++) {
+    const k = cls[p] ? 4 : 1.4;
+    for (let c = 0; c < 3; c++) data[p * 4 + c] = Math.min(255, Math.abs(a.data[p * 4 + c] - b.data[p * 4 + c]) * k);
+    data[p * 4 + 3] = 255;
+  }
+  return { width: a.width, height: a.height, data };
+}
+
+/** Images side by side, 8 px of grey between. */
+function strip(images) {
+  const gap = 8, width = images.reduce((w, im) => w + im.width + gap, -gap), height = Math.max(...images.map((im) => im.height));
+  const data = new Uint8Array(width * height * 4).fill(128);
+  let x = 0;
+  for (const im of images) {
+    for (let j = 0; j < im.height; j++) data.set(im.data.subarray(j * im.width * 4, (j + 1) * im.width * 4), (j * width + x) * 4);
+    x += im.width + gap;
+  }
+  return { width, height, data };
+}
+
+const fmt = (m) => `${m.mean.toFixed(2)} / ${m.rim.toFixed(2)} / ${m.outliers.toFixed(2)}%`;
+
+// ---------------------------------------------------------------- the page and the browsers
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.png': 'image/png' };
+const server = createServer((req, res) => {
+  const file = join(ROOT, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+  res.setHeader('cache-control', 'no-store');
+  if (!file.startsWith(ROOT) || !existsSync(file)) {
+    res.statusCode = 404;
+    return res.end();
+  }
+  res.setHeader('content-type', TYPES[extname(file)] ?? 'application/octet-stream');
+  res.end(readFileSync(file));
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const page = `http://127.0.0.1:${server.address().port}/test/parity/scene.html`;
+
+const value = async (session, expression) => JSON.parse(await session.evaluate(`JSON.stringify((${expression}) ?? null)`));
+let loads = 0;
+
+/** A case's page in a browser, `flags` added to its query; once drawn, its clip, at the browser's device pixels. */
+async function shoot(session, c, flags) {
+  const n = ++loads;
+  await session.navigate(`${page}?case=${c.name}&n=${n}${flags}`);
+  // (a page between documents can't be evaluated: asked again)
+  const ready = await until(`${c.name} drawn in ${session.name}`, () => value(session, `window.ready?.n === ${n} ? window.ready : null`).catch(() => null));
+  if (ready.error) throw new Error(`${c.name}: the page failed: ${ready.error}`);
+  const shot = await session.screenshot(), d = session.dpr, [vw, vh] = ready.viewport;
+  if (ready.dpr !== d || shot.width !== Math.round(vw * d) || shot.height !== Math.round(vh * d)) {
+    throw new Error(`${session.name}'s screenshot is ${shot.width} × ${shot.height}, not its ${vw} × ${vh} viewport at ${d}× (the page says ${ready.dpr}×)`);
+  }
+  const [x, y, w, h] = clipOf(c.box).map((v) => Math.round(v * d));
+  return { image: crop(shot, x, y, w, h), ready };
+}
+
+/** The overlay's form, used as a person would: a click in its field, the address typed, a click on its button. */
+async function useForm(session) {
+  const [field, button] = await value(session, "[...document.querySelectorAll('#signup input, #signup button')].map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })");
+  await session.click(...field);
+  await session.type(TYPED);
+  await session.click(...button);
+  await sleep(200);
+  const seen = await value(session, 'window.seen');
+  if (seen.typed === TYPED && seen.clicks === 1 && seen.submitted === TYPED) return { ...seen, ok: true };
+  // what was under the points, and whether the page had the keyboard
+  const why = await value(session, `({ under: ${JSON.stringify([field, button])}.map(([x, y]) => { const e = document.elementFromPoint(x, y); return e ? e.tagName.toLowerCase() + (e.closest('#signup') ? ' in the overlay' : ' outside the overlay') : 'nothing'; }), focus: document.hasFocus(), visibility: document.visibilityState })`);
+  return { ...seen, ...why, ok: false };
+}
+
+// Chrome's glass and plain scene, per device pixel ratio, with the glass's shape: drawn once, when first needed
+const references = new Map();
+function reference(dpr) {
+  if (!references.has(dpr)) references.set(dpr, (async () => {
+    const session = await BROWSERS.chrome({ ...SCENE, dpr });
+    try {
+      const shots = {};
+      let form = null;
+      for (const c of cases) {
+        const plain = (await shoot(session, c, '')).image;
+        const { image, ready } = await shoot(session, c, '&glass=1&mask=1');
+        shots[c.name] = { plain, glass: image, cls: classes(decodePng(Buffer.from(ready.mask.split(',')[1], 'base64')), dpr) };
+        if (c.overlay && !selfCheck) form = await useForm(session);
+      }
+      return { version: session.version, shots, form };
+    } finally {
+      await session.close();
+    }
+  })());
+  return references.get(dpr);
+}
+
+/** Every case in one browser, against Chrome's at the device pixel ratio the browser draws at. */
+async function inBrowser(name, dpr) {
+  const result = { name, dpr, rows: [], form: null };
+  let session;
+  try {
+    session = await BROWSERS[name]({ ...SCENE, dpr });
+  } catch (e) {
+    return { ...result, error: `${name} couldn't be started: ${e.message}` };
+  }
+  Object.assign(result, { dpr: session.dpr, version: session.version });
+  console.log(`\n${name} (${session.version}) at ${session.dpr}×, against Chrome`);
+  try {
+    const ref = await reference(session.dpr).catch((e) => Promise.reject(new Error(`Chrome, the reference, at ${session.dpr}×: ${e.message}`)));
+    for (const c of cases) {
+      const plain = (await shoot(session, c, '')).image;
+      const glass = (await shoot(session, c, `&glass=1${selfCheck ? '&wrong=1' : ''}`)).image;
+      if (c.overlay && !selfCheck) result.form = await useForm(session);
+      const r = ref.shots[c.name];
+      const floor = measure(r.plain, plain, r.cls), got = measure(r.glass, glass, r.cls);
+      const over = MEASURES.filter((k) => got[k] > floor[k] + TOLERANCE[k]);
+      result.rows.push({ case: c.name, floor, got, over });
+      writeFileSync(join(OUT, `${name}-${session.dpr}x-${c.name}.png`), encodePng(strip([r.glass, glass, difference(r.glass, glass, r.cls), difference(r.plain, plain, r.cls)])));
+      const verdict = selfCheck ? (over.length ? 'caught' : 'MISSED') : over.length ? 'FAIL  ' : 'ok    ';
+      console.log(`${verdict} ${c.name.padEnd(12)} floor ${fmt(floor).padEnd(24)} glass ${fmt(got)}${over.length && !selfCheck ? `  (${over.join(', ')} over)` : ''}`);
+    }
+    if (result.form) console.log(`${result.form.ok ? 'ok    ' : 'FAIL  '} the overlay's form: typed "${result.form.typed}", ${result.form.clicks} click(s), submitted ${JSON.stringify(result.form.submitted)}`);
+  } catch (e) {
+    result.error = e.message;
+    console.log(`FAIL   ${e.message}`);
+  } finally {
+    await session.close();
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------- the run
+
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(OUT, { recursive: true });
+const started = Date.now();
+const results = [];
+// Safari and Firefox draw at their display's device pixel ratio (Firefox's pictures come from the window server);
+// Chrome, at each
+for (const name of compared) for (const dpr of name === 'chrome' ? DPRS : [undefined]) results.push(await inBrowser(name, dpr));
+server.close();
+
+const refs = await Promise.all([...references].map(async ([dpr, p]) => ({ dpr, ...(await p.catch(() => ({}))) })));
+const problems = [];
+for (const r of refs) if (r.form && !r.form.ok) problems.push(`chrome at ${r.dpr}×: the overlay's form didn't see the typing and the click (${JSON.stringify(r.form)})`);
+for (const r of results) {
+  if (r.error) problems.push(`${r.name}${r.dpr ? ` at ${r.dpr}×` : ''}: ${r.error}`);
+  if (r.form && !r.form.ok) problems.push(`${r.name} at ${r.dpr}×: the overlay's form didn't see the typing and the click (${JSON.stringify(r.form)})`);
+  for (const row of r.rows) {
+    if (selfCheck && !row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case} drawn wrong passed (missed)`);
+    if (!selfCheck && row.over.length) problems.push(`${r.name} at ${r.dpr}×: ${row.case}: ${row.over.map((k) => `${k} ${row.got[k].toFixed(2)} > floor ${row.floor[k].toFixed(2)} + ${TOLERANCE[k]}`).join(', ')}`);
+  }
+}
+const ran = ['chrome', ...compared.filter((b) => b !== 'chrome')], skipped = REQUIRED.filter((b) => !run.includes(b));
+
+// summary.md
+const md = [
+  `# test:parity${selfCheck ? ' --self-check' : ''}`, '',
+  `**${problems.length ? 'FAIL' : 'PASS'}**${selfCheck ? ' (the self-check passes when every case catches the glass bent half as much again)' : ''}: ${problems.length} problem(s), ${((Date.now() - started) / 1000).toFixed(0)} s.`, '',
+  `Ran: ${ran.map((b) => {
+    const versions = [...new Set([...(b === 'chrome' ? refs.map((r) => r.version) : []), ...results.filter((r) => r.name === b).map((r) => r.version)].filter(Boolean))];
+    const dprs = [...new Set([...(b === 'chrome' ? refs.map((r) => r.dpr) : []), ...results.filter((r) => r.name === b).map((r) => r.dpr)].filter(Boolean))];
+    return `${b}${b === 'chrome' ? ' (the reference)' : ''} ${versions.join(', ') || '(not started)'} at ${dprs.map((d) => `${d}×`).join(', ')}`;
+  }).join('; ')}.`,
+  skipped.length ? `Not run (--browsers): ${skipped.join(', ')}. This is not the gate's verdict.` : 'Every required browser ran.', '',
+  `A case passes when its glass is no further from Chrome's than the same box without glass (the floor), plus ${MEASURES.map((k) => `${k} ${TOLERANCE[k]}`).join(', ')}. Each cell: mean / rim / outliers.`, '',
+];
+if (problems.length) md.push('## Problems', '', ...problems.map((p) => `- ${p}`), '');
+for (const r of results) {
+  md.push(`## ${r.name}${r.dpr ? ` at ${r.dpr}×` : ''}`, '');
+  if (r.error) md.push(`Not measured: ${r.error}`, '');
+  if (!r.rows.length) continue;
+  md.push('| case | floor | glass | |', '|---|---|---|---|');
+  for (const row of r.rows) md.push(`| ${row.case} | ${fmt(row.floor)} | ${fmt(row.got)} | ${selfCheck ? (row.over.length ? 'caught' : '**missed**') : row.over.length ? `**fail** (${row.over.join(', ')})` : 'ok'} |`);
+  md.push('');
+}
+if (!selfCheck) {
+  md.push("## The overlay's form", '', '| browser | typed | clicks | submitted | |', '|---|---|---|---|---|');
+  for (const r of [...refs.map((x) => ({ name: 'chrome', ...x })), ...results]) if (r.form) md.push(`| ${r.name} at ${r.dpr}× | ${r.form.typed} | ${r.form.clicks} | ${r.form.submitted} | ${r.form.ok ? 'ok' : '**fail**'} |`);
+  md.push('');
+}
+writeFileSync(join(OUT, 'summary.md'), md.join('\n'));
+
+console.log(`\nran: ${ran.join(', ')}${skipped.length ? ` (not run: ${skipped.join(', ')}; not the gate's verdict)` : ''}`);
+if (problems.length) console.log(`\n${problems.length} problem(s):\n${problems.map((p) => `  ${p}`).join('\n')}`);
+console.log(`\n${problems.length ? 'FAIL' : 'PASS'}${selfCheck ? ' (self-check)' : ''}: ${join(OUT, 'summary.md').slice(ROOT.length + 1)}`);
+process.exit(problems.length ? 1 : 0);

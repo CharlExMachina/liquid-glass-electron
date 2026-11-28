@@ -578,8 +578,22 @@ pnpm test              # the optics, fields, maps, options and groups' geometry 
 pnpm test:visual       # screenshots in Electron against test/visual/baseline/
 pnpm test:native       # on a Mac: the glass against macOS's own, test/native/reference/ (see below)
 pnpm test:web          # the shader's glass in Electron, Safari and Firefox (Linux: Firefox, WebKitGTK) against the compositor's (see below)
+pnpm test:parity       # on a Mac: the glass over live DOM in Chrome, Safari and Firefox, which must look the same (see below)
 pnpm typecheck
 ```
+
+`pnpm test:parity` is the gate every pull request passes (`.github/workflows/parity.yml`): the glass must look the same
+in Chrome, Safari and Firefox. It opens stock browsers through their own drivers (Chrome over CDP, Firefox over
+WebDriver BiDi, Safari through `safaridriver`) on a dashboard of live DOM with no `backdropSource`, and draws each case
+of `test/parity/cases.js` with and without its glass. Chrome is the reference, drawn at the device pixel ratio the
+other browser draws at. Inside the glass, a case passes when its glass is no further from Chrome's than the same box
+without glass is (what the engines already differ by, on text and images), plus fixed tolerances (`TOLERANCE` in
+`test/parity/run.mjs`). The registration overlay's form, inside its glass, is typed into and clicked in each browser,
+and the page must see both. A browser that can't start fails it. `--self-check` bends the glass half as much again in
+Safari and Firefox, and fails unless every case catches it. Safari needs "Allow remote automation" in its Developer
+settings (or `sudo safaridriver --enable`); Firefox runs in a window captured by the window server (its WebDriver
+screenshots leave out backdrop filters), which needs Screen Recording permission for the terminal. What each browser
+drew, the differences and `summary.md` are in `test/parity/out/` (in CI, the run's artifact).
 
 `pnpm test:native` draws each case of `test/native/cases.js` with this library and compares it with SwiftUI's
 `glassEffect` drawing the same scene, captured on a Mac into `test/native/reference/` (`pnpm test:native --update`

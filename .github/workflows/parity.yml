@@ -1,0 +1,46 @@
+# The glass must look the same in Chrome, Safari and Firefox: test/parity/run.mjs, in all three, on every pull request.
+name: parity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: parity
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Chrome, Firefox, and Safari's WebDriver
+        run: |
+          [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || brew install --cask google-chrome
+          [ -x /Applications/Firefox.app/Contents/MacOS/firefox ] || brew install --cask firefox
+          sudo safaridriver --enable
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          /Applications/Firefox.app/Contents/MacOS/firefox --version
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+      - run: pnpm test:parity
+      # the gate must catch glass bent wrong in Safari and Firefox: this fails if any case lets it through
+      - if: ${{ !cancelled() }}
+        run: pnpm test:parity --self-check
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity
+          path: test/parity/out/

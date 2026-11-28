@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>liquid-glass-electron: test:parity</title>
+<style>
+html, body { margin: 0; overflow: hidden; background: #fff; }
+body { position: relative; width: 900px; height: 500px; font: 16px/1.4 system-ui, sans-serif; }
+#scene { position: absolute; inset: 0; background: linear-gradient(135deg, #f6d365, #fda085 40%, #5b8def); }
+#scene .grid { position: absolute; inset: 0; background-image: linear-gradient(#0003 1px, transparent 1px), linear-gradient(90deg, #0003 1px, transparent 1px); background-size: 24px 24px; }
+#scene h1 { position: absolute; left: 40px; top: 20px; margin: 0; font-size: 44px; color: #102030; }
+#scene p { position: absolute; left: 40px; top: 90px; width: 430px; margin: 0; color: #1a1a1a; }
+#scene img { position: absolute; left: 520px; top: 40px; width: 340px; height: 220px; object-fit: cover; border-radius: 12px; }
+#scene form { position: absolute; left: 60px; top: 250px; width: 380px; padding: 18px; background: #fff; border-radius: 14px; box-shadow: 0 6px 20px #0004; }
+#scene .bars { position: absolute; left: 520px; top: 300px; width: 340px; height: 160px; background: repeating-linear-gradient(90deg, #111 0 6px, #fff 6px 14px); }
+form { display: grid; gap: 10px; margin: 0; }
+input, button { appearance: none; font: inherit; margin: 0; padding: 8px 10px; border-radius: 8px; }
+input { border: 1px solid #889; background: #fff; color: #111; }
+button { border: 0; background: #2563eb; color: #fff; }
+.glass { position: absolute; }
+#signup { position: fixed; box-sizing: border-box; padding: 24px; color: #102030; }
+#signup h2 { margin: 0 0 14px; font-size: 22px; }
+</style>
+<script type="module" src="scene.js"></script>
+</head>
+<body>
+<div id="scene">
+  <div class="grid"></div>
+  <h1>Dashboard 2026</h1>
+  <p>Revenue grew 18% quarter over quarter. Active users: 48,210. The quick brown fox jumps over the lazy dog, 0123456789.</p>
+  <img src="../../demo/assets/alps.jpg" alt="">
+  <form><label>Email</label><input value="ada@example.com"><button type="button">Register</button></form>
+  <div class="bars"></div>
+</div>
+</body>
+</html>
