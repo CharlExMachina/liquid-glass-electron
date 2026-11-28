@@ -1,9 +1,11 @@
-// test:parity's page: the dashboard of scene.html and one case's glass over it, made with the public API and nothing
-// else (no backdropSource). ?case=name. &glass=1: with its glass (without, the same scene and box: the noise floor).
-// &wrong=1: the glass bends half as much again (the runner's --self-check). &mask=1: also the glass's shape, for the
-// runner to measure inside. &n: the runner's number for this load, given back in window.ready when the page is done.
+// test:parity's page: the dashboard of scene.html, alone (the page without glass) or with one case's glass over it
+// (?case=name), made with the public API and nothing else (no backdropSource). &wrong=1: the glass bends half as much
+// again (the runner's --self-check). &mask=1: also the glass's shape, for the runner to measure inside.
+// &backdrop=<png>: the dashboard is that picture instead (another browser's page without glass, captured at this
+// device pixel ratio), for Chrome's glass over it: the ideal. &n: the runner's number for this load, given back in
+// window.ready when the page is done.
 import { glass, setEnvironment } from '../../dist/liquid-glass.js';
-import { CASES, clipOf } from './cases.js';
+import { CASES, SCENE, clipOf } from './cases.js';
 
 const q = new URLSearchParams(location.search);
 const c = CASES.find((k) => k.name === q.get('case'));
@@ -82,16 +84,25 @@ function overlay() {
 const stage = (name) => (window.stage = `load ${n}: ${name}`);
 
 async function show() {
-  if (!c) throw new Error(`no case named ${q.get('case')}`);
+  if (q.has('case') && !c) throw new Error(`no case named ${q.get('case')}`);
+  if (q.has('backdrop')) {
+    // in the scene's place, a pixel of the picture on each device pixel
+    const img = Object.assign(new Image(), { src: q.get('backdrop') });
+    Object.assign(img.style, { position: 'absolute', left: '0', top: '0', width: `${SCENE.width}px`, height: `${SCENE.height}px` });
+    document.querySelector('#scene').replaceWith(img);
+    stage("the backdrop's decode()");
+    await img.decode();
+  }
   stage('document.fonts.ready');
   await document.fonts.ready;
   stage("the photo's decode()");
-  await document.querySelector('#scene img').decode();
-  const [x, y, w, h] = c.box;
-  const el = c.overlay ? overlay() : Object.assign(document.createElement('div'), { className: 'glass' });
-  Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-  document.body.append(el);
-  if (q.has('glass')) {
+  await document.querySelector('#scene img')?.decode();
+  let el;
+  if (c) {
+    const [x, y, w, h] = c.box;
+    el = c.overlay ? overlay() : Object.assign(document.createElement('div'), { className: 'glass' });
+    Object.assign(el.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    document.body.append(el);
     // the same environment in every browser: light or dark as the case says, a focused window, sRGB
     setEnvironment({ dark: !!c.dark, wideGamut: false, appearance: 'clear', reduceTransparency: false, increaseContrast: false, reduceMotion: true, active: true });
     stage('glass()');
