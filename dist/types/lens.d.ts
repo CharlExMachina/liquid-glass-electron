@@ -68,6 +68,7 @@ export declare class Lens {
     private grid;
     private reach;
     private outsets;
+    private wkOutsets;
     private greys;
     private exactKey;
     private exactShown;
@@ -207,13 +208,22 @@ export declare class Lens {
     private capTable;
     /** The frost, σ px: blurAmount's, and for macOS's glass (bevelMode 4) sized by the element as macOS sizes it. */
     private frost;
-    /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+    /**
+     * The frost's blur set to σ px, as Chromium blurs. In WebKit two nodes: two blurs (optics.ts, oddBlurs), or where its
+     * blur can't be as narrow as Chromium's, Chromium's Gaussian as a convolution across and one down (gaussianTaps); a
+     * node is swapped for the other kind where σ crosses over. True if it changed.
+     */
     private frostTo;
     /** The shape changed (a container's members moved): draw it again now. */
     reshape(): void;
     private layout;
     /** Size the filters, and put the maps where they go: past the element by their margin. */
     private place;
+    /**
+     * In WebKit, its own outsets for the filter as it is now (outsets.ts), kept if they're the most yet: the region then
+     * isn't moved again as the strength is tweened back. True if they grew (the region has to reach further).
+     */
+    private grewOutsets;
     /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
     private cornerRadii;
     /** Resolves once the map and light asked for so far are on screen. */
