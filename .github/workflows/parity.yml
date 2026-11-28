@@ -1,10 +1,10 @@
 # The glass must look the same in Chrome, Safari and Firefox: test/parity/run.mjs, in all three, on every pull request.
 name: parity
 
+# Only pull requests: it's the gate for merging into main, which requires it, and a branch must be up to date with
+# main to merge, so main's commits are what the gate already passed
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -14,8 +14,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether the pull request touches what the glass draws: the library, its bundle and build, the gate, or the
+  # scene's photo. Docs, demos, bench and other tests don't, and their pull requests skip the gate (a skipped job
+  # passes the required check). If this job fails, the gate runs
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      glass: ${{ steps.diff.outputs.glass }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -o pipefail
+          git diff --name-only "$BASE...$HEAD" | tee changed.txt
+          if grep -qE '^(src/|dist/|scripts/|test/parity/|demo/assets/|package\.json$|pnpm-lock\.yaml$|tsconfig[^/]*\.json$|\.github/workflows/parity\.yml$)' changed.txt
+          then echo glass=true >> "$GITHUB_OUTPUT"
+          else echo glass=false >> "$GITHUB_OUTPUT"
+          fi
+
   parity:
     name: parity
+    needs: changes
+    if: ${{ always() && needs.changes.outputs.glass != 'false' }}
     # Intel: on GitHub's Apple Silicon runners (macos-latest) Safari composites flat colours but rasterizes no text,
     # gradient or image, so the gate couldn't see Safari's glass there. Here all three browsers draw the page
     runs-on: macos-15-intel
