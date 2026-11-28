@@ -18,6 +18,8 @@ import { crop, decodePng, toSrgb } from './png.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // how long any one command may take to be answered: past it the browser has hung, and the run fails saying so
 const ANSWER_MS = 60000;
+// how long Safari may be held by another WebDriver session before the run fails
+const PAIRING_MS = 180000;
 
 export async function until(what, test, ms = 30000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
@@ -206,9 +208,14 @@ async function safari({ width, height }) {
   };
   let created;
   try {
-    const create = () => call('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } });
-    // the first session after Safari quits sometimes fails to pair with it; the next one does
-    created = await create().catch((e) => (/trying to pair/.test(e.message) ? sleep(2000).then(create) : Promise.reject(e)));
+    // Safari takes one WebDriver session at a time: while another holds it ("already paired"), and when the first
+    // session after Safari quits fails to pair, wait and ask again, for up to PAIRING_MS
+    for (let wait = 2000, end = Date.now() + PAIRING_MS; !created; wait = Math.min(wait * 2, 30000)) {
+      created = await call('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } }).catch((e) => {
+        if (!/already paired|trying to pair/.test(e.message) || Date.now() + wait > end) throw e;
+        return sleep(wait).then(() => null);
+      });
+    }
   } catch (e) {
     child.kill();
     if (/remote automation/i.test(e.message)) throw new Error(`"Allow remote automation" is off in Safari's Developer settings, so safaridriver can't drive Safari. Turn it on (Safari > Settings > Developer), or run \`sudo safaridriver --enable\`. (safaridriver: ${e.message})`);
@@ -227,13 +234,19 @@ async function safari({ width, height }) {
     await close();
     throw new Error(`Safari's viewport is ${w} × ${h}, smaller than the ${width} × ${height} the scene needs (is the screen that small?)`);
   }
+  const handle = await call('GET', `${s}/window`);
   return {
     name: 'safari', version: `Safari/${created.capabilities.browserVersion}`, dpr,
     navigate: (url) => call('POST', `${s}/url`, { url }),
     evaluate,
     // (in the display's colour space: Display P3 on a P3 display)
     screenshot: async () => toSrgb(decodePng(Buffer.from(await call('GET', `${s}/screenshot`), 'base64'))),
-    click: (x, y) => call('POST', `${s}/actions`, { actions: [press(x, y)] }),
+    async click(x, y) {
+      // a click focuses the window it lands in. Safari's simulated one doesn't, and while another app has the focus
+      // (as after Set Window Rect then), Safari delivers no input at all: switching to its own window gives it back
+      await call('POST', `${s}/window`, { handle });
+      await call('POST', `${s}/actions`, { actions: [press(x, y)] });
+    },
     type: (text) => call('POST', `${s}/actions`, { actions: [keys(text)] }),
     close,
   };
