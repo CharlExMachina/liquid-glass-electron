@@ -671,8 +671,10 @@ export class Lens {
       // which bent at the nearest pixel would be grain: the 3×3 binomial, σ ≈ 0.7 px). One pass either way (a Gaussian
       // takes two). Its edge is left transparent: duplicating it makes Skia draw the backdrop once more first, to clamp
       // it, every frame. The bend reads that far out only for a few corner pixels of glass without fringing, which
-      // change by 16/255 at most.
-      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
+      // change by 16/255 at most. (Firefox spaces a kernel's taps a CSS px apart, Chromium and WebKit a device pixel:
+      // bending a copy of the page, they're set a device pixel apart, which WebKit ignores.)
+      const unit: Record<string, number> = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
+      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), ...unit, edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
       src = 'smooth';
     }
     if (o.distortion > 0) {
