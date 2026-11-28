@@ -34,7 +34,7 @@ interface Source {
   key: string;
   tables: string;
   src: NonNullable<ReturnType<Lens['batchSource']>>;
-  // the map's rectangle in the element's px (where it would be without the stash)
+  // the map's rectangle in the element's px
   map: { x: number; y: number; w: number; h: number };
   // its map's images, a grey per channel
   hrefs: string[];
@@ -69,7 +69,6 @@ interface Atlas {
   fixed: boolean;
   placed: Map<HTMLElement, string>;
   classes: { urls: string[]; x: number; y: number; w: number; h: number; tables: SVGFEComponentTransferElement[] }[];
-  mapMargin: number;
   /** the members' key light (macOS's, GlassOptions.keyLight) over the whole layer, at a pixel per device pixel */
   key: string | null;
 }
@@ -236,7 +235,6 @@ export class GlassGroup {
         for (const a of n.attributes) {
           const placedImage = src.images.includes(n as SVGFEImageElement) || n === src.key?.image;
           if (placedImage && (a.name === 'x' || a.name === 'y' || a.name === 'width' || a.name === 'height' || a.name === 'href')) continue;
-          if (src.shifts.includes(n as SVGFEOffsetElement) && a.name === 'dx') continue;
           if (src.tables.includes(n.parentNode as SVGFEComponentTransferElement) && a.name === 'tableValues') continue;
           // elements of different sizes differ in the shift's scale in the fifth digit: shared, that moves a sample
           // by a thousandth of a pixel at most
@@ -251,7 +249,7 @@ export class GlassGroup {
     }
     const num = (a: string) => Number(src.images[0].getAttribute(a));
     const tables = src.tables.flatMap((t) => [...t.children].map((f) => f.getAttribute('tableValues'))).join('|');
-    return (m.source = { key: parts.join(' '), tables, src, map: { x: num('x') - src.side, y: num('y'), w: num('width'), h: num('height') }, hrefs: src.images.map((im) => im.getAttribute('href')!) });
+    return (m.source = { key: parts.join(' '), tables, src, map: { x: num('x'), y: num('y'), w: num('width'), h: num('height') }, hrefs: src.images.map((im) => im.getAttribute('href')!) });
   }
 
   /**
@@ -341,7 +339,7 @@ export class GlassGroup {
     const batch = inLayer.length > 1 ? inLayer : [];
     this.key = key;
     if (batch.length) {
-      const src = batch[0].source!.src, id = `${key}|${src.side}|${devicePixelRatio}|${this.atlasId(atlas!)}`;
+      const src = batch[0].source!.src, id = `${key}|${devicePixelRatio}|${this.atlasId(atlas!)}`;
       if (id !== this.rendered) {
         this.rendered = id;
         this.render(src, atlas!);
@@ -563,7 +561,6 @@ export class GlassGroup {
       await predecode(keyUrl);
       if (this.destroyed) return;
     }
-    const mapMargin = Math.max(...looks.map((l) => -l.source!.map.y));
     // where the layer goes: over the members, in its containing block's px
     if (!fixed && getComputedStyle(parent).position === 'static' && looks.every((l) => l.cs.position === 'static' || l.cs.position === 'relative')) {
       // in-flow members: the layer is positioned within their parent, so it scrolls and moves with them (an implicit
@@ -573,7 +570,7 @@ export class GlassGroup {
       parent.style.position = 'relative';
     }
     const placed = new Map<HTMLElement, string>();
-    this.atlas = { w, h, fixed, placed, classes: drawn, mapMargin, key: keyUrl };
+    this.atlas = { w, h, fixed, placed, classes: drawn, key: keyUrl };
     this.placeLayer(looks[0].cs, fixed, x0, y0, w, h);
     // the members as they are in it, relative to its corner (the planned ones that haven't moved meanwhile)
     const lr = this.layer.getBoundingClientRect();
@@ -618,61 +615,40 @@ export class GlassGroup {
       for (const a of own.attributes) if (a.name !== 'id') f.setAttribute(a.name, a.value);
       f.replaceChildren(...[...own.children].map((n) => n.cloneNode(true) as Element));
     });
+    // the map and the key light are in the last filter (the one that bends)
+    const last = filters[filters.length - 1], own = [...src.filters[src.filters.length - 1].children];
+    if (src.key && atlas.key) {
+      // the key light over the whole layer (the copy of a member's image is where that member's own filter has it)
+      setAttrs(last.children[own.indexOf(src.key.image)], { x: 0, y: 0, width: atlas.w, height: atlas.h, href: atlas.key });
+    }
     // as far as a member's filters reach, or the images (on a group's grid, a map reaches a little further), in whole px
     const ext = (f: (c: Atlas['classes'][number]) => number) => Math.max(0, ...atlas.classes.map(f));
     const e = Math.ceil(Math.max(src.margin, ext((c) => -c.x), ext((c) => -c.y), ext((c) => c.y + c.h - atlas.h)) - 1e-6);
-    const m = Math.ceil(Math.max(atlas.mapMargin, ext((c) => c.x + c.w - atlas.w)) - 1e-6);
-    // the stash: past the layer and its reach, at a whole number of device pixels (at 1.25× that rounds fewer pixels
-    // differently from separate glass than any other offset)
-    let side = 0;
-    const stash = src.shifts.length > 0;
-    if (stash) {
-      side = Math.ceil(atlas.w + m + e) + 8;
-      const d = devicePixelRatio || 1;
-      for (let k = 0; k < 64 && Math.abs(side * d - Math.round(side * d)) > 1e-4; k++) side++;
-    }
-    // the map: its nodes (images, tables, and unless stashed what joins them) per class, merged; stashed, each channel
-    // in a slot of its own, merged channel by channel
-    const first = filters[0];
-    // (its nodes run from its first image to the last whose result is the map, or a stashed channel of it)
-    const own = [...src.filters[0].children], at = own.indexOf(src.images[0]);
-    const isOut = (n: Element) => /^(map|side)\d+(_\d)?$/.test(n.getAttribute('result') ?? '');
-    const endAt = own.length - 1 - [...own].reverse().findIndex(isOut);
-    const raw = src.images[0].getAttribute('result')!.replace(/_0$/, ''), out = own[endAt].getAttribute('result')!.replace(/_\d$/, '');
+    // the map: its nodes (images, tables, what joins them) per class, merged into what the member's later nodes read:
+    // the map, and for the fringe's maps (see Lens.build) its across in alpha and its down grey. One class's nodes are
+    // named as the member's.
+    // (its nodes run from its first image to the last whose result is the map)
+    const at = own.indexOf(src.images[0]);
+    const endAt = own.length - 1 - [...own].reverse().findIndex((n) => /^map\d+$/.test(n.getAttribute('result') ?? ''));
+    const raw = src.images[0].getAttribute('result')!.replace(/_0$/, ''), out = own[endAt].getAttribute('result')!;
     const channels = src.images.length as 2 | 3, many = atlas.classes.length > 1;
     const nodes: Element[] = [];
-    const merges = (stash ? Array.from({ length: channels }, (_, k) => `${out}_${k}`) : [out]).map((r) => svgEl('feMerge', { result: r }));
+    const merges = [out, `${out}_a`, `${raw}_y`].map((r) => svgEl('feMerge', { result: r }));
     atlas.classes.forEach((c, i) => {
-      const name = many ? `${out}_c${i}` : out;
-      const graph = mapNodes(`${raw}_${i}`, name, channels, stash);
-      graph.images.forEach((im, k) => setAttrs(im, { x: side * (stash ? k + 1 : 0) + c.x, y: c.y, width: c.w, height: c.h, href: c.urls[k] }));
+      const name = many ? `${out}_c${i}` : out, rawName = many ? `${raw}_${i}` : raw;
+      const graph = mapNodes(rawName, name, channels);
+      graph.images.forEach((im, k) => setAttrs(im, { x: c.x, y: c.y, width: c.w, height: c.h, href: c.urls[k] }));
       // the class's own tables (members of different sizes have tables of their own)
       graph.tables.forEach((t, k) => t.replaceChildren(...[...c.tables[k].children].map((f) => f.cloneNode(true))));
       nodes.push(...graph.nodes);
-      merges.forEach((mg, k) => mg.append(svgEl('feMergeNode', { in: stash ? `${name}_${k}` : name })));
+      [name, `${name}_a`, `${rawName}_y`].forEach((r, k) => merges[k].append(svgEl('feMergeNode', { in: r })));
     });
     if (many) nodes.push(...merges);
-    const anchor = first.children[at];
-    for (const n of [...first.children].slice(at + 1, endAt + 1)) n.remove();
+    const anchor = last.children[at];
+    for (const n of [...last.children].slice(at + 1, endAt + 1)) n.remove();
     anchor.replaceWith(...nodes);
-    if (src.key && atlas.key) {
-      // the key light over the whole layer (the copy of a member's image is where that member's own filter has it)
-      const at = [...src.filters[src.filters.length - 1].children].indexOf(src.key.image);
-      setAttrs(filters[filters.length - 1].children[at], { x: 0, y: 0, width: atlas.w, height: atlas.h, href: atlas.key });
-    }
-    src.shifts.forEach((shift, k) => {
-      const shiftAt = [...src.filters[1].children].indexOf(shift);
-      filters[1].children[shiftAt].setAttribute('dx', String(-side * (k + 1)));
-    });
-    // the regions: as a member's, around the whole layer (filter 2 reaches past it only as far as a member's does)
-    if (wantPre) {
-      const edge = -Number(src.filters[1].getAttribute('x'));
-      // the displacement reads its source up to a member's reach to the right (see mapNodes)
-      setAttrs(this.main, { x: -edge, y: -edge, width: atlas.w + edge + Math.max(edge, e), height: atlas.h + 2 * edge });
-      setAttrs(this.pre!, { x: -e, y: -e, width: side * channels + atlas.w + m + e, height: atlas.h + 2 * e });
-    } else {
-      setAttrs(this.main, { x: -e, y: -e, width: atlas.w + e + Math.max(e, Math.ceil(src.right - 1e-6)), height: atlas.h + 2 * e });
-    }
+    // the regions: as a member's, around the whole layer
+    for (const f of filters) setAttrs(f, { x: -e, y: -e, width: atlas.w + e + Math.max(e, Math.ceil(src.right - 1e-6)), height: atlas.h + 2 * e });
   }
 }
 

@@ -184,9 +184,10 @@ it's exact. Its third channel is the distance to the shape's edge, which cuts fr
 
 **Per frame**, Chromium runs every node of every glass's filter again whenever anything on the page changes, and a node
 that's read twice is computed twice (the filter graph reaches the GPU process as a tree). Colour fringing bends each
-channel separately, three passes that all read the map; so with fringing there are two filters, chained: the first
-draws the map beside the element, in its own output, and the second reads it from there, which costs nothing to read
-again.
+channel separately, three passes that all read the smoothed backdrop and the map; so with fringing there are two
+filters, chained: the first smooths the backdrop, and the second bends its output, which costs nothing to read again.
+The map is drawn in the second, once for each pass: since Chromium 158, a displacement whose map is read from the
+backdrop, or from the output of the filter before it, bends nothing.
 
 **Light doesn't bend**, so Fresnel, specular, edge light, the fill and (for free shapes) the shadow are a `border-image`,
 painted once and kept. A rounded rectangle's is a 9-slice, so a resize only moves it.
@@ -348,6 +349,11 @@ Every run drew at the display's rate (about 98 frames a second) unless marked: l
 § simple-liquid-glass's lens map doesn't take effect in Electron: its `<feImage width="100%">` sits in a 0 × 0 `<svg>`,
 Skia gets an empty map and moves the whole backdrop by a constant 80 px instead of bending it (the mirrored look). Its
 numbers are what any backdrop filter costs; with fringing, this library's glass takes 8 passes on the GPU per filter.
+
+The table predates the change Chromium 158 forced: glass with fringing now draws its map once for each of its three
+bends (see [How it works](#how-it-works)). On an Apple M4 Max (macOS 27.0.1, Electron 44.9.3, at 2×, the median of 3), that took
+30 grouped capsules from 17.1 to 26.1% of a core in the GPU process and from 12.3 to 22.0% in the renderer, at the same
+105 frames a second; on a filter each, from 80 to 75 frames a second.
 
 What this says:
 
@@ -552,8 +558,7 @@ liquidglass's look is two; its blur fill and dark cap add nodes Skia draws with 
   Mac) and converts a coloured map into it before bending, which bent up and left by as much as a fifth less than down
   and right. A grey is the same in both spaces and alpha isn't converted, so each shift has an image of its own, and
   the map a displacement reads is the shift down as a grey and the shift across as alpha, at half the levels of a byte
-  each (128 a side). With chromatic aberration (two filters, the maps stashed between them), the shift across still
-  comes out about 0.25 px to the right on such a display.
+  each (128 a side). Glass with chromatic aberration bends its green on such a display exactly as glass without it does.
 - **The variants are macOS 27.0.1's glass, on a wide-gamut display**: its colour is fitted to what Chromium filters
   there, in the display's colour space. On an sRGB display they use matrices fitted from the same captures converted
   to sRGB, which no sRGB display has checked. Measured: both variants, light and dark, sizes from 28 to 300 px. Not
