@@ -23,6 +23,7 @@ import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, 
 import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
 import { Mirror } from './mirror.ts';
+import { webkitOutsets } from './outsets.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
 
 // Map pixels per CSS px: about this many pixels in a map (per-frame cost follows its bytes), between 0.08 and 0.5 per
@@ -192,8 +193,9 @@ export class Lens {
   // how far past the edge the rim samples the backdrop, px: the filters reach that far
   private reach = 0;
   // bending a copy of the page, how far past the element the filter reaches: what each pass's own map reads past it,
-  // added up (see place())
+  // added up (see place()); and in WebKit, its own outsets for the filter, the most yet (see grewOutsets)
   private outsets = 0;
+  private wkOutsets = 0;
   // bending a copy of the page: the map's greys at each device pixel; the passes' own maps' key, and what those shown
   // were drawn for (see bendExactly)
   private greys: { key: string; greys: Greys } | null = null;
@@ -624,7 +626,7 @@ export class Lens {
     this.maps = [];
     this.passes = [];
     this.fringeMaps = [];
-    this.reach = this.outsets = 0;
+    this.reach = this.outsets = this.wkOutsets = 0;
     this.exactKey = '';
     this.exactShown = null;
     clearTimeout(this.exactTimer);
@@ -1006,6 +1008,7 @@ export class Lens {
       if (!this.bends) this.setBackdrop(o.variant === 'identity' || this.amount() <= 0 ? 'none' : this.cssBackdrop());
       const set = (node: Element | null | undefined, k: string, v: string) => (node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0);
       if (+this.frostTo(this.frost() * this.amount()) + +this.applyColour()) this.changed();
+      if (this.grewOutsets()) this.place();
     }
     // The map and light are drawn for the settled size; meanwhile the old ones stretch.
     clearTimeout(this.settleTimer);
@@ -1033,16 +1036,14 @@ export class Lens {
       const dpr = devicePixelRatio || 1;
       for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
       // Outside Chromium a filter reads nothing past its region (WebKit clips its input there; Chromium reads on): it
-      // reaches past the element on every side as far as anything in it reads, and further for WebKit, which sizes
-      // the backdrop it filters by adding up every displacement's half scale (the outsets): where the region reaches
-      // less far, it draws the bent glass that much up and to the left (a fringed dome at 560, 280: 79 px with a
-      // region 105 px past it, none with 184), unless the page's top left edge cuts both short alike (the copy of the
-      // page is held to the region now, which cuts it short alike everywhere: mirror.ts, setSize). A pass's map is
-      // read at twice its largest shift (reads.ts), so they're what the passes read past the element, added up; past
-      // that, the source is smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle
-      // only within the region.
+      // reaches past the element on every side as far as anything in it reads. A pass's map is read at twice its
+      // largest shift (reads.ts), so they're what the passes read past the element, added up; past that, the source is
+      // smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle only within the region.
+      // In WebKit it reaches as far as WebKit's own outsets for the filter too (dom.ts, engine: `outsets`): Safari 26
+      // draws what the filter reads from that far up and to the left wherever the region starts.
+      this.grewOutsets();
       const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
-      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
+      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma, this.wkOutsets) - 1e-6);
       setAttrs(this.main!, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
       this.mirror?.setSize(w, h, g);
       return;
@@ -1065,6 +1066,18 @@ export class Lens {
     // right as far as the displacement reads its moved source.
     const top = Math.ceil(Math.max(m, -(r.y + rect.y)) - 1e-6), bottom = Math.ceil(Math.max(m, r.y + rect.y + rect.h - h) - 1e-6);
     setAttrs(this.main!, { x: -left, y: -top, width: w + left + Math.max(right, this.reach), height: h + top + bottom });
+  }
+
+  /**
+   * In WebKit, its own outsets for the filter as it is now (outsets.ts), kept if they're the most yet: the region then
+   * isn't moved again as the strength is tweened back. True if they grew (the region has to reach further).
+   */
+  private grewOutsets() {
+    if (!engine().outsets || !this.mirror || !this.main) return false;
+    const o = webkitOutsets(this.main.children);
+    if (o <= this.wkOutsets) return false;
+    this.wkOutsets = o;
+    return true;
   }
 
   /** The corner radii, and whether they're the element's own CSS ones (circular, in px). */
@@ -1313,7 +1326,7 @@ export class Lens {
     if (this.mirror) this.bendExactly(chromium);
     const reach = Math.ceil((most + 1) / 4) * 4;
     outsets = Math.ceil(outsets / 4) * 4;
-    if (reach > this.reach || outsets > this.outsets) {
+    if (reach > this.reach || outsets > this.outsets || this.grewOutsets()) {
       this.reach = Math.max(reach, this.reach);
       this.outsets = Math.max(outsets, this.outsets);
       this.place();
@@ -1409,6 +1422,7 @@ export class Lens {
         this.tile(p, maps[i].tiles, maps[i].scale, dpr);
       });
       this.exactShown = { sized, passes: chromium, scales: maps.map((d) => d.scale) };
+      if (this.grewOutsets()) this.place();
     });
   }
 

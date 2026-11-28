@@ -203,6 +203,14 @@ export function installStyles() {
  * d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
  * device px: to the level as these boxes have it).
  *
+ * `outsets`: the browser draws a filter's input from as far up and to the left of the filtered element as its own
+ * outsets for the filter reach (outsets.ts), and puts it where the filter's region starts. Safari 26 does (WebKit before
+ * 309937@main): where the region reaches less far, what the filter draws is moved right and down by the difference,
+ * unless the page's top or left edge cuts both short alike (Safari 26.6 at 1×: the gate's regular glass 70 px right,
+ * its outsets 174 px against a region of 103). Safari 27 gives the filter its input at the region, which then only
+ * needs the copy of the page held to it (mirror.ts, setSize); a region that reaches as far as the outsets is right in
+ * both.
+ *
  * `cuts`: a displacement cut to a part of the element (its primitive subregion), merged with the rest, is drawn right.
  * WebKit leaves the lower rows of such a pass transparent once a node after it reads them (the gate's fringe at 2×, cut
  * into a top and a bottom tile: the bottom third without red), so there a pass is never cut (reads.ts, exactMap).
@@ -215,6 +223,7 @@ export interface Engine {
   read: (v: number) => number;
   nudge: number;
   oddBlur: boolean;
+  outsets: boolean;
   cuts: boolean;
 }
 
@@ -226,7 +235,7 @@ export function engine(): Engine {
   const backdrop = isChromium && !(globalThis as { LIQUID_GLASS_MIRROR?: boolean }).LIQUID_GLASS_MIRROR;
   const webkit = !isChromium && /AppleWebKit\//.test(ua);
   const read = isChromium ? (v: number) => Math.floor(v + 0.5) : webkit ? (v: number) => Math.trunc(v + 0.5) : Math.trunc;
-  return (detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit });
+  return (detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, outsets: webkit, cuts: !webkit });
 }
 
 function chromium(): boolean {
