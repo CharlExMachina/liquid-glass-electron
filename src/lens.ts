@@ -18,7 +18,7 @@
 // Light doesn't bend: Fresnel, specular and edge light are a border-image, painted once and kept.
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
-import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
+import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, gaussianTaps, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
 import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, svgEl, toDataURL } from './dom.ts';
 import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
@@ -147,8 +147,8 @@ export class Lens {
   // macOS's blur fill: the wider blur, and its opacity
   private fillBlur: SVGFEGaussianBlurElement | null = null;
   private fillAlpha: SVGFEColorMatrixElement | null = null;
-  // the frost: a blur, or in WebKit two (see frostTo)
-  private blurNodes: SVGFEGaussianBlurElement[] = [];
+  // the frost: a blur, or in WebKit two, or two convolutions (see frostTo)
+  private blurNodes: (SVGFEGaussianBlurElement | SVGFEConvolveMatrixElement)[] = [];
   private mixNode: SVGFECompositeElement | null = null;
   // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
   private surface: { images: [SVGFEImageElement, SVGFEImageElement]; gain: SVGFECompositeElement; offset: SVGFECompositeElement } | null = null;
@@ -673,7 +673,7 @@ export class Lens {
     // Frost of any amount is a Gaussian, so that a transition of it (to frost glass as it goes, say) never changes the
     // filter's structure, which costs a frame or more; none at all is the 3×3 smoothing.
     if (o.blurAmount > 0) {
-      // (WebKit's boxes are odd: a second blur there makes up for it, see frostTo. Past the copy of the page, which
+      // (WebKit's boxes are odd: a second node there makes up for it, see frostTo. Past the copy of the page, which
       // ends where Chromium's backdrop does, Chromium's blur takes nothing, and WebKit's would carry the copy's edge on:
       // there, no edge mode)
       const edgeMode = mirrored ? 'none' : 'duplicate';
@@ -963,16 +963,32 @@ export class Lens {
     return sigma * macFrost(s, o.variant === 'clear', env.dark) * focused;
   }
 
-  /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+  /**
+   * The frost's blur set to σ px, as Chromium blurs. In WebKit two nodes: two blurs (optics.ts, oddBlurs), or where its
+   * blur can't be as narrow as Chromium's, Chromium's Gaussian as a convolution across and one down (gaussianTaps); a
+   * node is swapped for the other kind where σ crosses over. True if it changed.
+   */
   private frostTo(sigma: number) {
-    const sigmas = this.blurNodes.length > 1 ? oddBlurs(sigma, devicePixelRatio || 1) : [sigma];
+    const dpr = devicePixelRatio || 1, webkit = this.blurNodes.length > 1;
+    const taps = webkit ? gaussianTaps(sigma * dpr) : null, sigmas = webkit ? oddBlurs(sigma, dpr) : [sigma];
     let changed = false;
-    this.blurNodes.forEach((node, i) => {
-      const v = sigmas[i].toFixed(2);
-      if (node.getAttribute('stdDeviation') !== v) {
-        node.setAttribute('stdDeviation', v);
+    this.blurNodes = this.blurNodes.map((node, i) => {
+      const tag = taps ? 'feConvolveMatrix' : 'feGaussianBlur';
+      if (node.localName !== tag) {
+        // (WebKit truncates what a convolution works out: dom.ts, engine)
+        const next = svgEl(tag, { in: node.getAttribute('in')!, edgeMode: node.getAttribute('edgeMode')!, ...(taps ? { bias: +engine().nudge.toFixed(6) } : {}), result: node.getAttribute('result')! });
+        node.replaceWith(next);
+        node = next;
         changed = true;
       }
+      const attrs = taps ? { order: i ? `1 ${taps.length}` : `${taps.length} 1`, kernelMatrix: taps.join(' ') } : { stdDeviation: sigmas[i].toFixed(2) };
+      for (const [k, v] of Object.entries(attrs)) {
+        if (node.getAttribute(k) !== v) {
+          node.setAttribute(k, v);
+          changed = true;
+        }
+      }
+      return node;
     });
     return changed;
   }

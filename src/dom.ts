@@ -199,9 +199,10 @@ export function installStyles() {
  * hair over half a level (its sums carry float error). Firefox truncates its arithmetic too, but holds k4 to 1/128 of
  * the range, which no nudge gets through; its convolutions round.
  *
- * `oddBlur`: feGaussianBlur's three boxes are all of an odd size. Chromium (Skia) and Firefox blur by boxes of d, d and
- * d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
- * device px: to the level as these boxes have it).
+ * `oddBlur`: feGaussianBlur's three boxes are all of an odd size, 3 device px at least. Firefox blurs by boxes of d, d
+ * and d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
+ * device px: to the level as these boxes have it), and by three of 3 for any σ under 1.33 device px. Chrome 158 blurs
+ * by a Gaussian (a step blurred at σ 0.3 to 6 device px: within half a level of one).
  *
  * `outsets`: the browser draws a filter's input from as far up and to the left of the filtered element as its own
  * outsets for the filter reach (outsets.ts), and puts it where the filter's region starts. Safari 26 does (WebKit before

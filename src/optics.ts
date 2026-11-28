@@ -261,6 +261,23 @@ export function oddBlurs(sigma: number, dpr: number): [number, number] {
 }
 
 /**
+ * Chromium's blur of σ device px as WebKit can't blur it, or null where it can (oddBlurs). Chrome blurs by a Gaussian
+ * (dom.ts, engine); WebKit by three boxes of an odd size, 3 device px at least, which below σ ≈ 1.86 (where its boxes
+ * would be 3 or less) is too wide, or near 1.86 too narrow: a step blurred at 1 device px, 6 levels off on average,
+ * and the gate's strength glass at 1× 2.7 off its ideal. There, the weights of Chromium's Gaussian a device pixel
+ * apart, out to 3σ, for a convolution across and then down (the gate's strength glass: 0.06 off its ideal).
+ */
+export function gaussianTaps(sigma: number): number[] | null {
+  const k = (3 * Math.sqrt(2 * Math.PI)) / 4;
+  if (Math.floor(sigma * k + 0.5) >= 4) return null;
+  if (sigma <= 0) return [1];
+  const r = Math.ceil(3 * sigma), taps: number[] = [];
+  for (let i = -r; i <= r; i++) taps.push(Math.exp(-(i * i) / (2 * sigma * sigma)));
+  const sum = taps.reduce((a, b) => a + b);
+  return taps.map((t) => +(t / sum).toFixed(5));
+}
+
+/**
  * Its tint: a mix toward the colour multiplied by (0.92, 0.95, 1.05), a cool glass. With a tint colour of our own,
  * the mix is toward the colour multiplied by that. Returned as the diagonal of a colour matrix.
  */

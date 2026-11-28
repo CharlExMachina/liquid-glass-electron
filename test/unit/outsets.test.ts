@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webkitOutsets, type Primitive } from '../../src/outsets.ts';
+import { gaussianTaps } from '../../src/optics.ts';
 
 /** A filter primitive from its tag and attributes (feMerge's nodes: `nodes`). */
 const p = (localName: string, attrs: Record<string, string | number> = {}, nodes: string[] = []): Primitive => ({
@@ -44,4 +45,22 @@ test("WebKit's outsets for macOS's regular glass: 174, as Safari 26.6 drew it mo
     p('feComposite', { in: 'bent', in2: 'keym', result: 'keyed' }),
   ];
   assert.equal(webkitOutsets(regular), 174);
+});
+
+test("Chromium's Gaussian where WebKit's blur can't be as narrow, and none where it can", () => {
+  for (const sigma of [0.3, 1.02, 1.5, 1.85]) {
+    const taps = gaussianTaps(sigma)!;
+    assert.equal(taps.length, 2 * Math.ceil(3 * sigma) + 1);
+    assert.ok(Math.abs(taps.reduce((a, b) => a + b) - 1) < 1e-4);
+    // a Gaussian sampled a device pixel apart, as Skia samples one
+    const r = taps.length >> 1;
+    for (let i = 0; i < r; i++) {
+      assert.equal(taps[r - 1 - i], taps[r + 1 + i]);
+      assert.ok(Math.abs(taps[r + 1] / taps[r] - Math.exp(-1 / (2 * sigma * sigma))) < 1e-3, `σ ${sigma}`);
+    }
+  }
+  assert.deepEqual(gaussianTaps(0), [1]);
+  // from 1.87 device px, WebKit's boxes are 5 and more: two blurs (oddBlurs)
+  assert.equal(gaussianTaps(1.87), null);
+  assert.equal(gaussianTaps(4), null);
 });
