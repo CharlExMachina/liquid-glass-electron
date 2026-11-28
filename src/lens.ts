@@ -1065,7 +1065,8 @@ export class Lens {
       // reaches past the element on every side as far as anything in it reads, and further for WebKit, which sizes
       // the backdrop it filters by adding up every displacement's half scale (the outsets): where the region reaches
       // less far, it draws the bent glass that much up and to the left (a fringed dome at 560, 280: 79 px with a
-      // region 105 px past it, none with 184), unless the page's top left edge cuts both short alike. A pass's map is
+      // region 105 px past it, none with 184), unless the page's top left edge cuts both short alike (the copy of the
+      // page is held to the region now, which cuts it short alike everywhere: mirror.ts, setSize). A pass's map is
       // read at twice its largest shift (reads.ts), so they're what the passes read past the element, added up; past
       // that, the source is smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle
       // only within the region.
