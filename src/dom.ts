@@ -205,10 +205,9 @@ export function installStyles() {
  * filter to the GPU as a tree and draws a node once per read, and a filter there reads past its region; WebKit clips
  * a filter's input to its region, so a map stashed beside the element is gone by the next filter.
  *
- * `bentSecond`: a primitive's second input (in2) may be something bent. WebKit draws one that comes from an
- * feDisplacementMap, however far back, from the wrong place (a few hundred px off, the further from the page's top
- * left the worse); its first input is drawn right. Where it can't, the fringe is one bend, not three added up, and
- * what's added to the bent glass (a surface's clip, the key light) is reckoned from the backdrop.
+ * `read`: the whole device pixel the browser's feDisplacementMap reads for a shift of v px (measured with maps of a
+ * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
+ * WebKit toward zero after adding ½, Firefox toward zero. Outside Chromium the glass's maps are drawn for it (reads.ts).
  *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
@@ -216,7 +215,7 @@ export function installStyles() {
 export interface Engine {
   backdrop: boolean;
   stash: boolean;
-  bentSecond: boolean;
+  read: (v: number) => number;
 }
 
 let detected: Engine | null = null;
@@ -225,7 +224,8 @@ export function engine(): Engine {
   if (detected) return detected;
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent, isChromium = chromium();
   const backdrop = isChromium && !(globalThis as { LIQUID_GLASS_MIRROR?: boolean }).LIQUID_GLASS_MIRROR;
-  return (detected = { backdrop, stash: backdrop, bentSecond: isChromium || !/AppleWebKit\//.test(ua) });
+  const read = isChromium ? (v: number) => Math.floor(v + 0.5) : /AppleWebKit\//.test(ua) ? (v: number) => Math.trunc(v + 0.5) : Math.trunc;
+  return (detected = { backdrop, stash: backdrop, read });
 }
 
 function chromium(): boolean {
