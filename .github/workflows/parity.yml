@@ -42,6 +42,18 @@ jobs:
       # the gate must catch glass bent wrong in Safari and Firefox: this fails if any case lets it through
       - if: ${{ !cancelled() }}
         run: pnpm test:parity --self-check
+      # TEMPORARY: what the runner's screen shows while Safari, driven, holds a red page
+      - if: ${{ !cancelled() }}
+        run: |
+          node --input-type=module -e "
+          import { BROWSERS } from './test/parity/browsers.mjs';
+          import { execFileSync } from 'node:child_process';
+          const s = await BROWSERS.safari({ width: 900, height: 500 });
+          await s.navigate('data:text/html,<body style=\"background:red\"><h1>parity</h1>');
+          await new Promise((r) => setTimeout(r, 3000));
+          execFileSync('screencapture', ['-x', 'test/parity/out/screen-safari.png']);
+          await s.close();
+          "
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
