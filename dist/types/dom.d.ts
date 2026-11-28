@@ -18,24 +18,12 @@ export declare function greyDataURL(p: Pixels, channel: number): string;
  * as a grey; together they're `out`, read by a displacement with xChannelSelector A, yChannelSelector R, a scale of 4 ×
  * the largest shift, and its source moved right by a quarter of the scale. A free shape's coverage (`raw`_2, a grey
  * too) goes through its own table into `out`_cover.
- *
- * `stash`: the map is stashed beside the element in this filter's output for the next filter to read (stashNodes),
- * which carries neither alpha (merged over the backdrop, it's lost) nor colour (it's converted on the way): each
- * channel is left as an opaque grey of its own, `out`_0, `out`_1 (and `out`_2), each where its image is.
  */
-export declare function mapNodes(raw: string, out: string, channels: 2 | 3, stash?: boolean): {
+export declare function mapNodes(raw: string, out: string, channels: 2 | 3): {
     images: SVGFEImageElement[];
-    nodes: Element[];
+    nodes: (Element | SVGFEComponentTransferElement | SVGFEImageElement)[];
     tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement];
     cover: SVGFEComponentTransferElement | null;
-};
-/**
- * A stashed map (mapNodes with `stash`), read back from beside the element in the next filter: each channel moved
- * into place (`shifts`, whose dx the caller sets) and joined into what a displacement reads.
- */
-export declare function stashNodes(out: string, channels: 2 | 3): {
-    shifts: SVGFEOffsetElement[];
-    nodes: (Element | SVGFEOffsetElement)[];
 };
 /**
  * A map's tables (maps.ts: 0..1 for −largest..+largest shift, `bias` added against Chromium's truncation) for the
@@ -79,11 +67,10 @@ export declare function installStyles(): void;
  *
  * `backdrop`: `backdrop-filter: url(#svg-filter)` bends what's behind the element. Chromium (and so Electron) does;
  * Safari and Firefox accept the syntax but draw nothing, so there the glass runs the same filter as a CSS `filter` over
- * a copy of what's behind it (mirror.ts).
- *
- * `stash`: chaining two filters, so that a map the fringe's three passes read is drawn once, pays. Chromium sends a
- * filter to the GPU as a tree and draws a node once per read, and a filter there reads past its region; WebKit clips
- * a filter's input to its region, so a map stashed beside the element is gone by the next filter.
+ * a copy of what's behind it (mirror.ts). Where it bends, the filter is drawn as Chromium's compositor draws it: a
+ * filter goes to the GPU as a tree, a node drawn once per read, so the fringe's three passes read a backdrop smoothed
+ * once in a filter of its own, chained before theirs; a filter reads past its region; and an image is moved by a whole
+ * device pixel.
  *
  * `bentSecond`: a primitive's second input (in2) may be something bent. WebKit draws one that comes from an
  * feDisplacementMap, however far back, from the wrong place (a few hundred px off, the further from the page's top
@@ -95,7 +82,6 @@ export declare function installStyles(): void;
  */
 export interface Engine {
     backdrop: boolean;
-    stash: boolean;
     bentSecond: boolean;
 }
 export declare function engine(): Engine;
