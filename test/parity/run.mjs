@@ -6,11 +6,13 @@
 // around what it holds (the overlay's form, which is page): the mean |difference| per channel (0..255), the same
 // within 10 px of the edge (rim), and the share of pixels off by more than 48. The browsers' pages already differ
 // (text, images, gradients), and the glass magnifies what it bends, so the bar is the glass, not the page: Chrome
-// draws its own glass over a picture of the browser's page without glass, and that ideal's distance from Chrome's
-// glass over its own page is what the browser's glass would be if it drew exactly as Chrome's. A case passes when the
-// browser's glass is no further from Chrome's than the ideal plus TOLERANCE, in every measure. The page without glass
-// (the floor, in the same box) is reported, and one too far from Chrome's is a wrong capture. The overlay's form is
-// typed into and clicked in every browser, and the page must have seen both.
+// draws its own glass over a picture of the browser's page without glass, drawn through an SVG filter that changes
+// nothing (as the glass outside Chromium draws the page: Safari draws images in a filter unlike on the page), and
+// that ideal's distance from Chrome's glass over its own page is what the browser's glass would be if it drew exactly
+// as Chrome's. A case passes when the browser's glass is no further from Chrome's than the ideal plus TOLERANCE, in
+// every measure. The page without glass (the floor, in the same box, not through the filter) is reported, and one too
+// far from Chrome's is a wrong capture. The overlay's form is typed into and clicked in every browser, and the page
+// must have seen both.
 //
 // On a Mac only (Safari). Safari's and Firefox's windows are captured by the window server, which needs Screen
 // Recording permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
@@ -21,9 +23,9 @@
 //                                        against a second Chrome, at 1× and 2×: the harness's own sanity check
 //   pnpm test:parity --case=bevel0,overlay        only these cases (local iteration; CI refuses it)
 //
-// test/parity/out/ (the self-check's: out/self-check/): per browser, its page without glass; per case and browser,
-// Chrome's glass, the browser's, the ideal, the browser's glass's difference from Chrome's, the ideal's and the
-// floor's (×4); and summary.md.
+// test/parity/out/ (the self-check's: out/self-check/): per browser, its page without glass, plain and through the
+// filter; per case and browser, Chrome's glass, the browser's, the ideal, the browser's glass's difference from
+// Chrome's, the ideal's and the floor's (×4); and summary.md.
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, relative, resolve } from 'node:path';
@@ -239,10 +241,11 @@ async function inBrowser(name, dpr) {
   console.log(`\n${name} (${session.version}) at ${d}×, against Chrome`);
   try {
     const glass = {};
-    let ref, page;
+    let ref, page, filtered;
     try {
       ref = await reference(d).catch((e) => Promise.reject(new Error(`Chrome, the reference, at ${d}×: ${e.message}`)));
       page = (await shoot(session)).image;
+      filtered = (await shoot(session, undefined, '&filtered=1')).image;
       for (const c of cases) {
         glass[c.name] = inClip((await shoot(session, c, selfCheck ? '&wrong=1' : '')).image, c, d);
         if (c.overlay && !selfCheck) result.form = await useForm(session);
@@ -251,8 +254,9 @@ async function inBrowser(name, dpr) {
       // (Safari takes one WebDriver session at a time: let go of it before Chrome draws the ideal)
       await session.close();
     }
-    const file = join(OUT, `${name}-${d}x-page.png`);
-    writeFileSync(file, encodePng(page));
+    writeFileSync(join(OUT, `${name}-${d}x-page.png`), encodePng(page));
+    const file = join(OUT, `${name}-${d}x-page-filtered.png`);
+    writeFileSync(file, encodePng(filtered));
     const ideals = await ideal(d, file).catch((e) => Promise.reject(new Error(`Chrome over ${name}'s page, the ideal, at ${d}×: ${e.message}`)));
     result.idealVersion = ideals.version;
     for (const c of cases) {
@@ -311,7 +315,7 @@ const md = [
     return `${b}${b === 'chrome' ? ' (the reference)' : ''} ${versions.join(', ') || '(not started)'} at ${dprs.map((d) => `${d}×`).join(', ')}`;
   }).join('; ')}.`,
   skipped.length ? `Not run (--browsers): ${skipped.join(', ')}. This is not the gate's verdict.` : 'Every required browser ran.', '',
-  `A case passes when the browser's glass is no further from Chrome's than Chrome's own glass is over a picture of that browser's page without glass (the ideal), plus ${MEASURES.map((k) => `${k} ${TOLERANCE[k]}`).join(', ')}, in every measure. The floor is that page against Chrome's, in the same box, and fails the case only past ${FLOOR_LIMIT} (a wrong capture). Each cell: mean / rim / outliers.`, '',
+  `A case passes when the browser's glass is no further from Chrome's than Chrome's own glass is over a picture of that browser's page without glass, drawn through an SVG filter that changes nothing (the ideal), plus ${MEASURES.map((k) => `${k} ${TOLERANCE[k]}`).join(', ')}, in every measure. The floor is that page against Chrome's, in the same box, and fails the case only past ${FLOOR_LIMIT} (a wrong capture). Each cell: mean / rim / outliers.`, '',
 ];
 if (problems.length) md.push('## Problems', '', ...problems.map((p) => `- ${p}`), '');
 for (const r of results) {

@@ -2,7 +2,9 @@
 // (?case=name), made with the public API and nothing else (no backdropSource). &wrong=1: the glass bends half as much
 // again (the runner's --self-check). &mask=1: also the glass's shape, for the runner to measure inside.
 // &backdrop=<png>: the dashboard is that picture instead (another browser's page without glass, captured at this
-// device pixel ratio), for Chrome's glass over it: the ideal. &n: the runner's number for this load, given back in
+// device pixel ratio), for Chrome's glass over it: the ideal. &filtered=1: the dashboard drawn through an SVG filter
+// that changes nothing, as the glass outside Chromium sees it (Safari draws images in a filter unlike on the page),
+// for the picture the ideal is drawn over. &n: the runner's number for this load, given back in
 // window.ready when the page is done.
 import { glass, setEnvironment } from '../../dist/liquid-glass.js';
 import { CASES, SCENE, clipOf } from './cases.js';
@@ -106,6 +108,12 @@ async function show() {
     document.querySelector('#scene').replaceWith(img);
     stage("the backdrop's decode()");
     await img.decode();
+  }
+  if (q.has('filtered')) {
+    const svg = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute"><filter id="unchanged" filterUnits="userSpaceOnUse" x="-10" y="-10" width="${SCENE.width + 20}" height="${SCENE.height + 20}" color-interpolation-filters="sRGB"><feOffset/></filter></svg>`, 'image/svg+xml').documentElement;
+    document.body.append(document.importNode(svg, true));
+    // (WebKit's user space is the nearest transformed ancestor's)
+    Object.assign(document.querySelector('#scene').style, { filter: 'url(#unchanged)', transform: 'translate(0)' });
   }
   stage('document.fonts.ready');
   await document.fonts.ready;
