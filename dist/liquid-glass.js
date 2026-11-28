@@ -411,8 +411,9 @@ function engine() {
   if (detected) return detected;
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent, isChromium = chromium();
   const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
-  const read = isChromium ? (v) => Math.floor(v + 0.5) : /AppleWebKit\//.test(ua) ? (v) => Math.trunc(v + 0.5) : Math.trunc;
-  return detected = { backdrop, stash: backdrop, read };
+  const webkit = !isChromium && /AppleWebKit\//.test(ua);
+  const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
+  return detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0 };
 }
 function chromium() {
   if (typeof navigator === "undefined") return false;
@@ -2879,8 +2880,9 @@ var Lens = class {
       const url = this.options.surface?.[i] ?? "";
       if (image2.getAttribute("href") !== url) image2.setAttribute("href", url);
     });
-    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4) });
-    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: +(-s / 2).toFixed(4) });
+    const nudge = engine().nudge;
+    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4), ...nudge ? { k4: +nudge.toFixed(6) } : {} });
+    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: nudge ? +(-s / 2 + nudge).toFixed(6) : +(-s / 2).toFixed(4) });
   }
   /** Whether there's macOS's key light. */
   keyed() {
@@ -2973,6 +2975,7 @@ var Lens = class {
     }
     if (mirrored) this.mirror ??= new Mirror(this.el);
     const sigma = this.frost();
+    const rounded = (k) => engine().nudge ? { [k]: +engine().nudge.toFixed(6) } : {};
     if (!this.bends) {
       this.filterCss = o.variant === "identity" ? "none" : this.cssBackdrop();
       this.setBackdrop(this.amount() > 0 ? this.filterCss : "none");
@@ -2997,7 +3000,7 @@ var Lens = class {
       }
     } else if (o.smooth) {
       const unit2 = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
-      first.append(svgEl("feConvolveMatrix", { in: src, ...smoothKernel(pointSmoothing()), ...unit2, edgeMode: "none", preserveAlpha: "true", result: "smooth" }));
+      first.append(svgEl("feConvolveMatrix", { in: src, ...smoothKernel(pointSmoothing()), ...unit2, ...rounded("bias"), edgeMode: "none", preserveAlpha: "true", result: "smooth" }));
       src = "smooth";
     }
     if (o.distortion > 0) {
@@ -3072,7 +3075,7 @@ var Lens = class {
     }
     if (mirrored && this.isFree()) second.append(svgEl("feColorMatrix", { in: this.passes[0].image.getAttribute("result"), type: "matrix", values: "0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0", result: "map0_cover" }));
     if (o.opacity < 1) {
-      this.mixNode = svgEl("feComposite", { in: "bent", in2: src, operator: "arithmetic", k2: o.opacity, k3: 1 - o.opacity, result: "mixed" });
+      this.mixNode = svgEl("feComposite", { in: "bent", in2: src, operator: "arithmetic", k2: o.opacity, k3: 1 - o.opacity, ...rounded("k4"), result: "mixed" });
       second.append(this.mixNode);
     }
     let out = this.mixNode ? "mixed" : "bent";
@@ -3096,7 +3099,7 @@ var Lens = class {
       second.append(
         image2,
         table,
-        svgEl("feComposite", { in: "keyd", in2: "keylight", operator: "arithmetic", k1: 1, result: "keym" }),
+        svgEl("feComposite", { in: "keyd", in2: "keylight", operator: "arithmetic", k1: 1, ...rounded("k4"), result: "keym" }),
         svgEl("feComposite", { in: out, in2: "keym", operator: "arithmetic", k2: 1, k3: 1, result: "keyed" })
       );
       this.key = { image: image2, table };
