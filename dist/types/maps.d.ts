@@ -79,8 +79,8 @@ export declare function keyLightAt(d: number, deg: number): number;
 /** The key light over a shape, a grey per device px (`scale` per px of the box): KEY_LIGHT's most is 255. */
 export declare function keyLightImage(f: Field, scale: number): Pixels;
 /**
- * The key light's strength by the glass's level, as a table of 33 values over 0..1 (feFuncR's tableValues, and the
- * shader's): what's added where the image is at its most, times `amount`.
+ * The key light's strength by the glass's level, as a table of 33 values over 0..1 (feFuncR's tableValues): what's
+ * added where the image is at its most, times `amount`.
  */
 export declare function keyLightTable(clear: boolean, amount: number): number[];
 export interface FieldLight {

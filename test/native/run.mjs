@@ -23,9 +23,8 @@ import { CASES } from './cases.js';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const argv = process.argv.slice(2);
-const gl = argv.includes('--gl');
 const update = argv.includes('--update'), selfCheck = argv.includes('--self-check'), force = argv.includes('--force'), calibrate = argv.includes('--calibrate');
-const LIMITS = here(gl ? './limits-gl.json' : './limits.json');
+const LIMITS = here('./limits.json');
 const limits = existsSync(LIMITS) ? JSON.parse(readFileSync(LIMITS, 'utf8')) : {};
 // the room calibrate leaves: a quarter more and a little (p95 is in whole levels); near is fixed, enough to see a shadow
 const room = { inside: (v) => v * 1.25 + 0.3, rim: (v) => v * 1.25 + 0.3, edge: (v) => v * 1.25 + 0.5, near: () => 1, p95: (v) => v * 1.25 + 1, bias: (v) => Math.abs(v) + 0.75 };
@@ -109,7 +108,7 @@ function compare(a, b, d, width, height) {
 
 /** Each case drawn by this library (with `mutate`, wrong on purpose) and measured against its reference. */
 async function measure(cases, raw, ref, mutate) {
-  await captureElectron(cases, raw, { mutate, gl });
+  await captureElectron(cases, raw, { mutate });
   return cases.map((c) => {
     const r = crop(c);
     const mine = nativeImage.createFromPath(`${raw}/${c.name}.png`).crop(r), theirs = nativeImage.createFromPath(`${ref}/${c.name}.png`);
@@ -141,7 +140,7 @@ app.whenReady().then(async () => {
     return;
   }
   writeBackdrops();
-  const ref = here('./reference'), out = here(gl ? './out/gl' : './out'), raw = `${out}/raw`;
+  const ref = here('./reference'), out = here('./out'), raw = `${out}/raw`;
   rmSync(raw, { recursive: true, force: true });
   mkdirSync(raw, { recursive: true });
   try {
@@ -197,7 +196,7 @@ app.whenReady().then(async () => {
       const next = { ...limits };
       for (const { c, res } of rows) if (!rows.find((r) => r.c === c).broken) next[c.name] = Object.fromEntries(MEASURES.map((k) => [k, Math.ceil(room[k](res[k]) * 10) / 10]));
       writeFileSync(LIMITS, `${JSON.stringify(next, null, 1)}\n`);
-      console.log(`limits written for ${rows.length} cases (test/native/${gl ? "limits-gl.json" : "limits.json"})`);
+      console.log(`limits written for ${rows.length} cases (test/native/limits.json)`);
     }
     console.log(failed ? `${failed} failed (test/native/out/report.html)` : 'all within macOS\'s glass (test/native/out/report.html)');
     app.exit(failed ? 1 : 0);
@@ -217,5 +216,5 @@ figure{margin:0}img{max-width:420px;display:block;border-radius:6px}figcaption{c
 <h1>This library's glass against macOS ${esc(index.macos)}'s</h1>
 <p>Mean difference per channel, 0..255, inside the glass, in its outermost 24 device px (rim), within 2 px of its edge, and 2–40 px outside it (near); the 95th percentile and the mean signed difference inside. The references were captured ${esc(index.captured)} on ${esc(index.label)} (${esc(index.display)}, ${esc(index.scale)}×). The difference is 4× brighter, red past 32 levels.</p>
 ${rows.map(({ c, res, bad }) => `<h2 class="${bad.length ? 'bad' : ''}">${esc(c.name)}: ${esc(fmt(res))}${bad.length ? ` (${esc(bad.join('; '))})` : ''}</h2>
-<div class="row">${fig(`${gl ? "../" : ""}../reference/${c.name}.png`, 'macOS (SwiftUI glassEffect)')}${fig(`${c.name}.png`, 'liquid-glass-electron')}${fig(`${c.name}-diff.png`, 'difference')}</div>`).join('\n')}`;
+<div class="row">${fig(`../reference/${c.name}.png`, 'macOS (SwiftUI glassEffect)')}${fig(`${c.name}.png`, 'liquid-glass-electron')}${fig(`${c.name}-diff.png`, 'difference')}</div>`).join('\n')}`;
 }

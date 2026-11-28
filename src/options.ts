@@ -68,12 +68,6 @@ export interface GlassOptions {
    * already written in CSS. blurAmount and saturation do the same inside the glass's own filter, which is cheaper
    */
   backdrop: string | null;
-  /**
-   * what's behind the glass for the WebGL shader: an <img>, <video> or <canvas>, or a selector for one. Only used when
-   * globalThis.LIQUID_GLASS_WEBGL = true asks for the shader: every browser bends what's behind the glass without it
-   * (Safari and Firefox, a live copy of the page: mirror.ts). null = none
-   */
-  backdropSource: string | Element | null;
   /** the colour tintStrength mixes toward (multiplied); null = liquidglass's cool glass (0.92, 0.95, 1.05) */
   tint: string | null;
   /** a colour laid over the glass, as Apple's .tint(_:) and tinted buttons are; null = none */
@@ -154,7 +148,6 @@ export const DEFAULTS: GlassOptions = {
   strength: 1,
   variant: null,
   backdrop: null,
-  backdropSource: null,
   tint: null,
   fill: null,
   surface: null,
@@ -196,7 +189,7 @@ const NUMBERS = ['blurAmount', 'refraction', 'chromAberration', 'edgeHighlight',
   'zRadius', 'opacity', 'saturation', 'tintStrength', 'brightness', 'baseBrightness', 'shadowOpacity', 'shadowSpread', 'shadowOffsetY', 'bevelMode',
   'pressBulge', 'strength', 'elasticity', 'outline', 'outlineTop', 'keyLight'] as const;
 const BOOLEANS = ['floating', 'button', 'interactive', 'smooth', 'magnify', 'adaptive', 'group'] as const;
-const STRINGS = ['variant', 'tint', 'fill', 'surface', 'shape', 'press', 'path', 'pathBox', 'backdrop', 'backdropSource', 'colorMatrix'] as const;
+const STRINGS = ['variant', 'tint', 'fill', 'surface', 'shape', 'press', 'path', 'pathBox', 'backdrop', 'colorMatrix'] as const;
 const ALL: readonly string[] = [...NUMBERS, ...BOOLEANS, ...STRINGS];
 
 // The names Libre Hub's engine used, for its CSS: --glass-bevel and so on. Its --glass-tint was the app's background

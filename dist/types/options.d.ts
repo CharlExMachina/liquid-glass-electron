@@ -59,12 +59,6 @@ export interface GlassOptions {
      * already written in CSS. blurAmount and saturation do the same inside the glass's own filter, which is cheaper
      */
     backdrop: string | null;
-    /**
-     * what's behind the glass for the WebGL shader: an <img>, <video> or <canvas>, or a selector for one. Only used when
-     * globalThis.LIQUID_GLASS_WEBGL = true asks for the shader: every browser bends what's behind the glass without it
-     * (Safari and Firefox, a live copy of the page: mirror.ts). null = none
-     */
-    backdropSource: string | Element | null;
     /** the colour tintStrength mixes toward (multiplied); null = liquidglass's cool glass (0.92, 0.95, 1.05) */
     tint: string | null;
     /** a colour laid over the glass, as Apple's .tint(_:) and tinted buttons are; null = none */

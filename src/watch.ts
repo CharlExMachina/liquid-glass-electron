@@ -8,7 +8,7 @@ export type Look = () => boolean;
 
 const looks = new Set<Look>();
 // frames of nothing changing before the look every frame becomes one every REST ms
-export const QUIET = 30, REST = 1000;
+const QUIET = 30, REST = 1000;
 const EVENTS = ['scroll', 'wheel', 'pointermove', 'pointerdown', 'pointerup', 'touchmove', 'keydown', 'transitionrun', 'animationstart', 'load', 'play', 'seeked'];
 let frame = 0, timer = 0, quiet = 0;
 

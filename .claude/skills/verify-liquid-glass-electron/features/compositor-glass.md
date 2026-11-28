@@ -39,7 +39,7 @@ asks for no Retina backing) and Electron at a forced 1×; a scene's `filter` set
   px there, rounds away): `capture.mjs --scale=1` tells the page (`?dpr=1`).
 - Chromium bakes the map's lookup tables differently on screen (truncating, premultiplying in floating point) and off
   screen (rounding, in bytes): what "no shift" reads as differs by up to a pixel at the largest scales. The filter is
-  fitted to on screen (what an app's users see); test:web's reference is drawn off screen.
+  fitted to on screen (what an app's users see); a reference captured from an offscreen window is not.
 - macOS draws its glass otherwise in the key window: `-active` cases (`active: true` in a scene) are captured from
   SwiftUI's window made key (`capture.mjs --active` makes every scene so), and the page sets `setEnvironment({ active })`.
   `GLASS_DUMP=1` makes the native app print its glass filter's inputs (on stderr) with whether the window is key.

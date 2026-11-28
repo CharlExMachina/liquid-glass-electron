@@ -327,8 +327,8 @@ const KEY_CLEAR_D = [0.81, 1, 1.09, 1.169, 1.253, 1.344, 1.412, 1.527, 1.56, 1.6
 const KEY_REGULAR = 0.585;
 
 /**
- * The key light's strength by the glass's level, as a table of 33 values over 0..1 (feFuncR's tableValues, and the
- * shader's): what's added where the image is at its most, times `amount`.
+ * The key light's strength by the glass's level, as a table of 33 values over 0..1 (feFuncR's tableValues): what's
+ * added where the image is at its most, times `amount`.
  */
 export function keyLightTable(clear: boolean, amount: number): number[] {
   return Array.from({ length: 33 }, (_, k) => {

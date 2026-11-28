@@ -1,8 +1,6 @@
-// bench:web's page: the scenes of the README's benchmark, over a backdrop the page names (an <img>, or a playing
-// <video>), in any browser.
-//   ?mode=glass   the library's glass with backdropSource: the shader outside Chromium, the compositor in it
-//   ?mode=shader  the shader in Chromium too
-//   ?mode=blur    the library's glass without a backdropSource: what Safari and Firefox get otherwise (a plain blur)
+// bench:web's page: the scenes of the README's benchmark, over a backdrop (an <img>, or a playing <video>), in any
+// browser.
+//   ?mode=glass   the library's glass: the compositor in Chromium, a live copy of the page elsewhere (src/mirror.ts)
 //   ?mode=none    the same elements, no glass
 //   &scenes=idle,content,move,scroll,n10,n30,video   &still=1 (one frame of the first scene, for a screenshot)
 // Each scene warms up, then posts its frames per second to the runner, which reads the browser's CPU time meanwhile.
@@ -12,7 +10,6 @@ const q = new URLSearchParams(location.search);
 const mode = q.get('mode') ?? 'glass', browser = q.get('browser') ?? 'unknown', still = q.has('still');
 const scenes = (q.get('scenes') ?? 'idle,content,move,scroll,n10,n30,video').split(',');
 const WARM = +(q.get('warm') ?? 2000), RUN = +(q.get('run') ?? 6000);
-if (mode === 'shader') globalThis.LIQUID_GLASS_WEBGL = true;
 const $ = (id) => document.getElementById(id);
 const root = $('root'), scroller = $('scroller'), hud = $('hud');
 
@@ -34,7 +31,7 @@ async function build(rects, video) {
     const el = Object.assign(document.createElement('div'), { className: 'panel', textContent: rects.length > 6 ? '' : `glass ${i + 1}` });
     Object.assign(el.style, { width: `${w}px`, height: `${h}px`, borderRadius: `${r}px`, transform: `translate(${x}px, ${y}px)` });
     root.append(el);
-    if (mode !== 'none') glass(el, mode === 'blur' ? { blurAmount: 0.4 } : { backdropSource: back });
+    if (mode !== 'none') glass(el);
     return el;
   });
   return back;
@@ -88,7 +85,7 @@ if (still) {
       gaps.sort((a, b) => a - b);
       Object.assign(row, { fps: +((gaps.length * 1000) / gaps.reduce((a, b) => a + b, 0)).toFixed(1), p95: +gaps[Math.floor(gaps.length * 0.95)].toFixed(1) });
     }
-    row.shader = !!document.querySelector('canvas[data-lg-layer="backdrop"]');
+    row.mirror = !!document.querySelector('[data-lg-layer="mirror"]');
     await post('/mark', row);
   }
   await post('/done', { browser, mode });
