@@ -28,6 +28,7 @@ export const CASES = [
   { name: 'circle', box: [640, 70, 150, 150], options: { shape: 'circle' } },
   { name: 'squircle', box: [600, 180, 200, 200], options: { shape: 'squircle', cornerRadius: 60 } },
   { name: 'path', box: [150, 0, 220, 220], options: { shape: 'path', path: 'M50 4 61 36 96 36 68 57 79 91 50 70 21 91 32 57 4 36 39 36Z', pathBox: '0 0 100 100' } },
+  { name: 'unsmoothed', box: [40, 230, 300, 130], options: { cornerRadius: 40, smooth: false } },
   { name: 'surface', box: [560, 80, 240, 160], options: { cornerRadius: 30 }, surface: true },
   { name: 'overlay', box: [270, 110, 360, 270], options: { variant: 'regular', cornerRadius: 28 }, overlay: true },
 ];
