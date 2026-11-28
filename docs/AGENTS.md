@@ -87,7 +87,7 @@ Options can also come from data attributes (`data-glass-refraction="0.4"`, `data
 4. **Glass needs something behind it** to look like glass: photos, colour, text. Over a flat colour it's just a tint.
 5. **Only Chromium's compositor bends whatever is behind the glass** (Electron is Chromium). In Safari and Firefox
    the glass runs the same filter over a live copy of the page behind it (`[data-lg-layer="mirror"]`, inert, in a
-   shadow root). Glass inside glass sees the page there, not the outer glass; in Safari the fringe is one bend.
+   shadow root). Glass inside glass sees the page there, not the outer glass.
 6. **CSP:** `img-src` must allow `data:`.
 
 ## Websites: Safari and Firefox

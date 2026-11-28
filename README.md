@@ -211,9 +211,14 @@ name. Nothing in the page changes for it.
   plays: a copy never loads or runs anything.
 - **What it costs** is the copy's own style, layout and paint, once per glass: cheap for one card or toolbar, more for
   many glass elements over a big page.
-- **Where it differs from Chromium:** WebKit can't add up the fringe's three bends (it draws a bent second input of a
-  filter primitive from the wrong place), so in Safari the fringe is one bend. Glass behind other glass sees the page,
-  not that glass. Elements painted over the glass are in its copy too.
+- **It reads the pixels Chromium's glass reads.** Safari and Firefox stretch the glass's map, un-premultiply it and
+  round a shift to a whole pixel each their own way, a pixel off from Chromium in most of the glass. So there each
+  bending pass reads a map of its own, worked out on the CPU from the shared one as Chromium reads it, a byte per
+  pixel of shift; it's drawn again when the glass is resized, and once its strength has held for a moment (while it
+  changes, the last one is scaled). Drawing them is a long frame: in Playwright's WebKit at 2×, 51 ms for regular
+  glass of 420 × 220 px and 139 ms for fringed glass of 380 × 240 px.
+- **Where it differs from Chromium:** glass behind other glass sees the page, not that glass. Elements painted over
+  the glass are in its copy too.
 
 The rest of this section is the shader the glass was drawn with there before: it now runs only when
 `globalThis.LIQUID_GLASS_WEBGL = true` asks for it (`pnpm test:web` does), and goes in a later release.
