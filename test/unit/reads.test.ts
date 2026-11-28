@@ -27,9 +27,32 @@ test('each engine reads back every shift of a map drawn for it, up to 126 px eit
   }
 });
 
-test('past 126 px a shift without a byte of its own reads the nearest that has one', () => {
+test('past 126 px each tile of a map reads back every shift, from its source moved by the tile\'s', () => {
+  // a field of shifts up to 300 px across and 200 down, each growing outward from the middle, as a lens's do
+  const W = 61, H = 41, x = new Int16Array(W * H), y = new Int16Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) { x[j * W + i] = Math.round(((i - 30) / 30) * 300); y[j * W + i] = Math.round(((j - 20) / 20) * 200); }
+  for (const name of ['chromium', 'webkit', 'firefox'] as const) {
+    const { pixels, scale, tiles } = exactMap({ x, y, most: 300 }, W, H, rules[name]);
+    assert.ok(tiles.length > 1);
+    let covered = 0;
+    for (const t of tiles) {
+      covered += t.w * t.h;
+      for (let j = t.y; j < t.y + t.h; j++) for (let i = t.x; i < t.x + t.w; i++) {
+        const p = j * W + i;
+        assert.equal(engines[name](scale, pixels.data[p * 4 + 1]) + t.dx, x[p], `${name} across at ${i}, ${j}`);
+        assert.equal(engines[name](scale, pixels.data[p * 4]) + t.dy, y[p], `${name} down at ${i}, ${j}`);
+      }
+    }
+    assert.equal(covered, W * H, 'the tiles cover the map once');
+  }
+  // within 126 px, one tile about no shift
+  assert.deepEqual(exactMap({ x: Int16Array.of(-126, 126), y: new Int16Array(2), most: 126 }, 2, 1, rules.firefox).tiles, [{ x: 0, y: 0, w: 2, h: 1, dx: 0, dy: 0 }]);
+});
+
+test('uncut, past 126 px a shift without a byte of its own reads the nearest that has one', () => {
   const most = 200, x = Int16Array.from({ length: 2 * most + 1 }, (_, i) => i - most);
-  const { pixels, scale } = exactMap({ x, y: new Int16Array(x.length), most }, x.length, 1, rules.webkit);
+  const { pixels, scale, tiles } = exactMap({ x, y: new Int16Array(x.length), most }, x.length, 1, rules.webkit, null, false);
+  assert.equal(tiles.length, 1);
   for (let i = 0; i < x.length; i++) assert.ok(Math.abs(engines.webkit(scale, pixels.data[i * 4 + 1]) - x[i]) <= 1);
 });
 

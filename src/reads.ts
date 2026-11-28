@@ -102,14 +102,53 @@ export function chromiumShifts(g: Greys, across: Uint8Array, down: Uint8Array, p
 }
 
 /**
- * A map `read` reads exactly (`read`: the whole pixel an engine's feDisplacementMap reads for a shift of v px): R the
- * shift down, G across, a byte each, B a free shape's coverage (`cover`), opaque; and the scale it's read at (device
- * px). At twice the largest shift (and a pixel more), a byte is less than a pixel of shift, so each shift has bytes of
- * its own: the one in the middle of them is used, as far from where the rounding changes as can be. Past 126 px of
- * shift a byte is more than a pixel, and a shift without a byte of its own gets the nearest.
+ * A part of the map (device px) and the shift its bytes are about: the pass reads it with its source moved by −dx, −dy.
  */
-export function exactMap(s: Shifts, width: number, height: number, read: (v: number) => number, cover: Uint8Array | null = null): { pixels: Pixels; scale: number } {
-  const H = Math.min(s.most, 32767), scale = 2 * (H + 1);
+export interface Tile { x: number; y: number; w: number; h: number; dx: number; dy: number }
+
+// the largest shift a byte can say exactly: at twice it (and a pixel more), a byte is less than a pixel; and the most
+// tiles a map is cut into
+const MOST = 126, TILES = 16;
+
+/**
+ * The map cut into tiles whose shifts each span at most 2 × MOST, about their middle (where `cover` is given, only
+ * the shifts of pixels it covers count): halved across where the shifts across span more, otherwise down, until they
+ * fit. One tile, about 0, where every shift is within MOST; null where it would take more than TILES.
+ */
+function tiles(s: Shifts, width: number, height: number, cover: Uint8Array | null): Tile[] | null {
+  if (s.most <= MOST) return [{ x: 0, y: 0, w: width, h: height, dx: 0, dy: 0 }];
+  const out: Tile[] = [];
+  const cut = (x: number, y: number, w: number, h: number): boolean => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let j = y; j < y + h; j++) for (let i = x, p = j * width + x; i < x + w; i++, p++) {
+      if (cover && !cover[p]) continue;
+      x0 = Math.min(x0, s.x[p]); x1 = Math.max(x1, s.x[p]); y0 = Math.min(y0, s.y[p]); y1 = Math.max(y1, s.y[p]);
+    }
+    const across = x1 - x0 > 2 * MOST, down = y1 - y0 > 2 * MOST;
+    if (!across && !down) {
+      out.push({ x, y, w, h, dx: x0 > x1 ? 0 : Math.round((x0 + x1) / 2), dy: x0 > x1 ? 0 : Math.round((y0 + y1) / 2) });
+      return out.length <= TILES;
+    }
+    if (out.length >= TILES) return false;
+    if ((across && w > 1) || h === 1) return cut(x, y, w >> 1, h) && cut(x + (w >> 1), y, w - (w >> 1), h);
+    return cut(x, y, w, h >> 1) && cut(x, y + (h >> 1), w, h - (h >> 1));
+  };
+  return cut(0, 0, width, height) ? out : null;
+}
+
+/**
+ * A map `read` reads exactly (`read`: the whole pixel an engine's feDisplacementMap reads for a shift of v px): R the
+ * shift down, G across, a byte each, B a free shape's coverage (`cover`), opaque; the scale it's read at (device px);
+ * and its tiles. At twice the largest shift (and a pixel more), a byte is less than a pixel of shift, so each shift
+ * has bytes of its own: the one in the middle of them is used, as far from where the rounding changes as can be. Past
+ * MOST px a byte would be more than a pixel, so the map is cut into tiles (see tiles), each one's bytes about its own
+ * middle shift, at the scale for MOST. Where it isn't (`cut` false: an engine that can't draw a pass in tiles, or a
+ * map that would take too many), it's one tile at the scale for its largest shift, and a shift without a byte of its
+ * own reads the nearest that has one.
+ */
+export function exactMap(s: Shifts, width: number, height: number, read: (v: number) => number, cover: Uint8Array | null = null, cut = true): { pixels: Pixels; scale: number; tiles: Tile[] } {
+  const parts = (cut && tiles(s, width, height, cover)) || [{ x: 0, y: 0, w: width, h: height, dx: 0, dy: 0 }];
+  const H = Math.min(parts.length > 1 ? MOST : s.most, 32767), scale = 2 * (H + 1);
   const lut = new Uint8Array(2 * H + 1), best = new Float64Array(2 * H + 1).fill(-1);
   const at = (c: number) => scale * (c / 255 - 0.5);
   for (let c = 0; c < 256; c++) {
@@ -131,12 +170,17 @@ export function exactMap(s: Shifts, width: number, height: number, read: (v: num
       if (t + d <= 2 * H && best[t + d] >= 0) { lut[t] = lut[t + d]; break; }
     }
   }
+  // (a pixel the shape doesn't cover may be past its tile's shifts: it's drawn as nothing)
+  const byte = (v: number) => lut[Math.min(Math.max(v, -H), H) + H];
   const data = new Uint8ClampedArray(width * height * 4);
-  for (let p = 0, k = 0; p < width * height; p++, k += 4) {
-    data[k] = lut[s.y[p] + H];
-    data[k + 1] = lut[s.x[p] + H];
-    if (cover) data[k + 2] = cover[p];
-    data[k + 3] = 255;
+  for (const t of parts) {
+    for (let j = t.y; j < t.y + t.h; j++) for (let i = t.x, p = j * width + i; i < t.x + t.w; i++, p++) {
+      const k = 4 * p;
+      data[k] = byte(s.y[p] - t.dy);
+      data[k + 1] = byte(s.x[p] - t.dx);
+      if (cover) data[k + 2] = cover[p];
+      data[k + 3] = 255;
+    }
   }
-  return { pixels: { width, height, data }, scale };
+  return { pixels: { width, height, data }, scale, tiles: parts };
 }

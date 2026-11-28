@@ -19,7 +19,7 @@ import { gridField, roundedRect, signedDistance, squircle, type Field } from './
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
 import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
 import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, svgEl, toDataURL } from './dom.ts';
-import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys } from './reads.ts';
+import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys, type Tile } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
 import { Mirror } from './mirror.ts';
 import { fromCss, fromData, MACOS_COLOUR, MACOS_COLOUR_ACTIVE, MACOS_SMALL_ACTIVE, MACOS_SMALL_DARK, resolve, type Environment, type GlassOptions } from './options.ts';
@@ -82,7 +82,20 @@ function warnOnce(about: Element | string, ...message: unknown[]) {
 interface MapEntry { urls: string[]; rimPx: number; margin: number; rect: { x: number; y: number; w: number; h: number }; grid: MapGrid; tables: { down: string; across: string; cover: string }; gl?: GlMap; pixels?: Pixels }
 const mapCache = new Map<string, MapEntry>();
 // bending a copy of the page, the passes' own maps (reads.ts), by what they're drawn for: a few, they're big
-const exactCache = new Map<string, { url: string; scale: number }[]>();
+const exactCache = new Map<string, { url: string; scale: number; tiles: Tile[] }[]>();
+/**
+ * A bending pass: its displacement, its source's move (Chromium) or its own map (a copy of the page), and which
+ * channel it bends; reading its map in tiles, each tile's moved source and displacement, merged.
+ */
+interface Pass {
+  node: SVGFEDisplacementMapElement;
+  source: SVGFEOffsetElement | null;
+  image: SVGFEImageElement | null;
+  channel: number;
+  map: number;
+  tiles: { offset: SVGFEOffsetElement; node: SVGFEDisplacementMapElement; dx: number; dy: number }[];
+  merge: SVGFEMergeElement | null;
+}
 // the key light's images (keyLightImage), by size, shape and scale: its pixels (for the shader) and a PNG of them
 const keyCache = new Map<string, { pixels: Pixels; url: string }>();
 const lightCache = new Map<string, { url: string; empty: string; slice: number; edge: number } | null>();
@@ -148,8 +161,8 @@ export class Lens {
   private following = 0;
   private lightUrl: { url: string; empty: string; shadow?: string; mask?: string; box?: { x: number; y: number; w: number; h: number }; slice?: number; edge?: number; field?: boolean; free?: number } | null = null;
   // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2); each with its source's move,
-  // or, bending a copy of the page, its own map
-  private passes: { node: SVGFEDisplacementMapElement; source: SVGFEOffsetElement | null; image: SVGFEImageElement | null; channel: number; map: number }[] = [];
+  // or, bending a copy of the page, its own map, read in tiles where it has them (see tile)
+  private passes: Pass[] = [];
   // with fringing, red's and blue's maps (see applyStrength)
   private fringeMaps: SVGFEColorMatrixElement[] = [];
   private bends = false;
@@ -747,12 +760,12 @@ export class Lens {
       if (mirrored) {
         const image = svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: `${result}map` });
         const node = svgEl('feDisplacementMap', { in: src, in2: `${result}map`, xChannelSelector: 'G', yChannelSelector: 'R', result });
-        this.passes.push({ node, source: null, image, channel, map: 0 });
+        this.passes.push({ node, source: null, image, channel, map: 0, tiles: [], merge: null });
         return [image, node];
       }
       const source = svgEl('feOffset', { in: src, dx: 0, dy: 0, result: `${result}in` });
       const node = svgEl('feDisplacementMap', { in: `${result}in`, in2: map, xChannelSelector: 'A', yChannelSelector: 'R', result });
-      this.passes.push({ node, source, image: null, channel, map: 0 });
+      this.passes.push({ node, source, image: null, channel, map: 0, tiles: [], merge: null });
       return [source, node];
     };
     if (fringe) {
@@ -1324,8 +1337,47 @@ export class Lens {
     clearTimeout(this.exactTimer);
     const shown = this.exactShown, dpr = devicePixelRatio || 1;
     if (!shown || shown.sized !== sized || shown.passes.some((p) => !p.scale)) return this.drawExactly(key, chromium);
-    this.passes.forEach((p, i) => p.node.setAttribute('scale', String(+((shown.scales[i] * chromium[i].scale) / (shown.passes[i].scale || 1) / dpr).toFixed(4))));
+    this.passes.forEach((p, i) => {
+      const k = chromium[i].scale / (shown.passes[i].scale || 1), scale = String(+((shown.scales[i] * k) / dpr).toFixed(4));
+      p.node.setAttribute('scale', scale);
+      // (a tile's source moves as its middle shift does, by whole device px)
+      for (const t of p.tiles) {
+        setAttrs(t.offset, { dx: -Math.round(t.dx * k) / dpr, dy: -Math.round(t.dy * k) / dpr });
+        t.node.setAttribute('scale', scale);
+      }
+    });
     this.exactTimer = window.setTimeout(() => this.drawExactly(key, chromium), SETTLE);
+  }
+
+  /**
+   * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+   * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+   * the pass's place. One tile about no shift is the pass's own displacement.
+   */
+  private tile(p: Pass, tiles: Tile[], scale: number, dpr: number) {
+    const s = String(+(scale / dpr).toFixed(4)), result = p.node.getAttribute('result')!;
+    const old = p.tiles;
+    if (tiles.length === 1 && !tiles[0].dx && !tiles[0].dy) {
+      if (p.merge) p.merge.replaceWith(p.node);
+      p.merge = null;
+    } else {
+      const reach = scale / 2 / dpr;
+      p.tiles = tiles.map((t, k) => {
+        const rect = { x: t.x / dpr, y: t.y / dpr, width: t.w / dpr, height: t.h / dpr };
+        const offset = svgEl('feOffset', { in: p.node.getAttribute('in')!, dx: -t.dx / dpr, dy: -t.dy / dpr, x: rect.x - reach, y: rect.y - reach, width: rect.width + 2 * reach, height: rect.height + 2 * reach, result: `${result}t${k}in` });
+        const node = svgEl('feDisplacementMap', { in: `${result}t${k}in`, in2: p.node.getAttribute('in2')!, xChannelSelector: 'G', yChannelSelector: 'R', scale: s, ...rect, result: `${result}t${k}` });
+        return { offset, node, dx: t.dx, dy: t.dy };
+      });
+      const merge = svgEl('feMerge', { result }, ...p.tiles.map((_, k) => svgEl('feMergeNode', { in: `${result}t${k}` })));
+      (p.merge ?? p.node).replaceWith(...p.tiles.flatMap((t) => [t.offset, t.node]), merge);
+      p.merge = merge;
+    }
+    if (!p.merge) p.tiles = [];
+    for (const t of old) {
+      t.offset.remove();
+      t.node.remove();
+    }
+    p.node.setAttribute('scale', s);
   }
 
   private drawExactly(key: string, chromium: ChromiumPass[]) {
@@ -1345,8 +1397,8 @@ export class Lens {
     let drawn = exactCache.get(key);
     if (!drawn) {
       drawn = chromium.map((p) => {
-        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover);
-        return { url: toDataURL(made.pixels), scale: made.scale };
+        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover, engine().cuts);
+        return { url: toDataURL(made.pixels), scale: made.scale, tiles: made.tiles };
       });
       if (exactCache.size >= 16) exactCache.delete(exactCache.keys().next().value!);
       exactCache.set(key, drawn);
@@ -1356,7 +1408,7 @@ export class Lens {
       if (this.exactKey !== key || this.passes !== passes) return;
       passes.forEach((p, i) => {
         p.image?.setAttribute('href', maps[i].url);
-        p.node.setAttribute('scale', String(+(maps[i].scale / dpr).toFixed(4)));
+        this.tile(p, maps[i].tiles, maps[i].scale, dpr);
       });
       this.exactShown = { sized, passes: chromium, scales: maps.map((d) => d.scale) };
     });
