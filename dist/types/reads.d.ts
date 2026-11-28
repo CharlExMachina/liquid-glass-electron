@@ -31,8 +31,8 @@ export interface Shifts {
 }
 /**
  * The map's greys (`pixels`' channels 0, 1 and, with `cover`, 2, placed at `rect` in the element's px) at the centre of
- * each device pixel of a w × h px element, as Chromium stretches an image: bilinear, the edge's pixels carried on,
- * rounded.
+ * each device pixel of a w × h px element, as Chromium stretches an image: magnified, by Mitchell's cubic (an feImage
+ * is drawn at high quality), otherwise bilinear; the edge's pixels carried on, rounded.
  */
 export declare function stretchMap(pixels: Pixels, rect: Rect, w: number, h: number, dpr: number, cover?: boolean): Greys;
 /**
