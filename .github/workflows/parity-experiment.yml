@@ -1,0 +1,74 @@
+# TEMPORARY: routes to a CI WebKit for test:parity, measured with the gate's own runner. Removed before merge.
+name: parity-experiment
+
+on:
+  push:
+    branches: [gate/cross-browser-parity]
+
+permissions:
+  contents: read
+
+jobs:
+  safari-no-gpu:
+    name: experiment safari without GPU drawing (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Safari's GPU process and accelerated drawing off
+        run: |
+          sudo safaridriver --enable
+          for k in UseGPUProcessForDOMRenderingEnabled UseGPUProcessForCanvasRenderingEnabled AcceleratedDrawingEnabled CanvasUsesAcceleratedDrawing; do
+            for p in WebKitDebug WebKit WebKitExperimental; do defaults write com.apple.Safari "$p$k" -bool NO || echo "no write: $p$k"; done
+          done
+          defaults write com.apple.Safari com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled -bool NO || echo "no write: WebKit2AcceleratedDrawingEnabled"
+          defaults read com.apple.Safari | grep -iE "gpu|accelerat" || echo "none readable"
+      - run: node test/parity/diagnose.mjs
+      - run: node test/parity/run.mjs --browsers=chrome,safari
+        env:
+          CI: ''
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-no-gpu
+          path: test/parity/out/
+
+  webkit:
+    name: experiment playwright webkit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Playwright 1.64.0 and its WebKit, outside the project
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.64.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} webkit
+      - run: node test/parity/experiment-webkit.mjs --browsers=chrome,webkit
+        env:
+          CI: ''
+          PLAYWRIGHT: ${{ runner.temp }}/pw/node_modules/playwright
+          WEBKIT_DPR: '1'
+          CHROME_PATH: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }}
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-${{ matrix.os }}
+          path: test/parity/out/

@@ -16,6 +16,8 @@ concurrency:
 jobs:
   parity:
     name: parity
+    # Intel: on GitHub's Apple Silicon runners (macos-latest) Safari composites flat colours but rasterizes no text,
+    # gradient or image, so the gate couldn't see Safari's glass there. Here all three browsers draw the page
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -42,9 +44,6 @@ jobs:
       # the gate must catch glass bent wrong in Safari and Firefox: this fails if any case lets it through
       - if: ${{ !cancelled() }}
         run: pnpm test:parity --self-check
-      # TEMPORARY: what the runner's screen shows while Safari holds the scene, and pieces of it
-      - if: ${{ !cancelled() }}
-        run: node test/parity/diagnose.mjs
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
