@@ -584,17 +584,21 @@ pnpm typecheck
 
 `pnpm test:parity` is the gate every pull request passes (`.github/workflows/parity.yml`): the glass must look the same
 in Chrome, Safari and Firefox. It opens stock browsers through their own drivers (Chrome over CDP, Firefox over
-WebDriver BiDi, Safari through `safaridriver`) on a dashboard of live DOM with no `backdropSource`, and draws each case
-of `test/parity/cases.js` with and without its glass. Chrome is the reference, drawn at the device pixel ratio the
-other browser draws at. Inside the glass, a case passes when its glass is no further from Chrome's than the same box
-without glass is (what the engines already differ by, on text and images), plus fixed tolerances (`TOLERANCE` in
-`test/parity/run.mjs`). The registration overlay's form, inside its glass, is typed into and clicked in each browser,
-and the page must see both. A browser that can't start fails it. `--self-check` bends the glass half as much again in
+WebDriver BiDi, Safari through `safaridriver`) on a dashboard of live DOM with no `backdropSource`, and draws the
+dashboard without glass and each case of `test/parity/cases.js` over it. Chrome is the reference, drawn at the device
+pixel ratio the other browser draws at. The gate measures the glass, not the page: the browsers already draw text and
+images differently, and the glass magnifies what it bends, so Chrome also draws its own glass over a picture of the
+other browser's page without glass. That ideal is how far the other browser's glass would be from Chrome's if it drew
+exactly as Chrome's does. Inside the glass (around the registration overlay's form, which is page), a case passes when
+the browser's glass is no further from Chrome's than the ideal, plus fixed tolerances (`TOLERANCE` in
+`test/parity/run.mjs`). The page without glass against Chrome's (the floor) is reported, and one too far off fails the
+case as a wrong capture. The overlay's form is typed into and clicked in each browser, and the page must see both. A
+browser that can't start fails it. `--self-check` bends the glass half as much again in
 Safari and Firefox, and fails unless every case catches it. Safari needs "Allow remote automation" in its Developer
 settings (or `sudo safaridriver --enable`). Safari's and Firefox's windows are captured by the window server, which
 needs Screen Recording permission for the terminal: Firefox's WebDriver screenshots leave out backdrop filters, and
 Safari's came back white on GitHub's runner. What each browser
-drew, the differences and `summary.md` are in `test/parity/out/` (in CI, the run's artifact).
+drew, the ideal, the differences and `summary.md` are in `test/parity/out/` (in CI, the run's artifact).
 
 `pnpm test:native` draws each case of `test/native/cases.js` with this library and compares it with SwiftUI's
 `glassEffect` drawing the same scene, captured on a Mac into `test/native/reference/` (`pnpm test:native --update`

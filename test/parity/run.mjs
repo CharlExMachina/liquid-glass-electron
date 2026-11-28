@@ -2,15 +2,15 @@
 //
 // Chrome is the reference. Each browser draws the dashboard without glass once, and every case of cases.js over it,
 // captured through the browser's own driver (browsers.mjs), in sRGB, and compared with Chrome's at the same device
-// pixel ratio (Safari and Firefox draw at their display's; Chrome's reference is drawn at it), inside the glass: the
-// mean |difference| per channel (0..255), the same within 10 px of the edge (rim), and the share of pixels off by more
-// than 48. The browsers' pages already differ (text, images, gradients), and the glass magnifies what it bends, so the
-// bar is the glass, not the page: Chrome draws its own glass over a picture of the browser's page without glass, and
-// that ideal's distance from Chrome's glass over its own page is what the browser's glass would be if it drew exactly
-// as Chrome's. A case passes when the browser's glass is no further from Chrome's than the ideal plus TOLERANCE, in
-// every measure. The page without glass (the floor, in the same box) is reported, and one too far from Chrome's is a
-// wrong capture. The registration overlay's form, inside its glass, is typed into and clicked in every browser, and
-// the page must have seen both.
+// pixel ratio (Safari and Firefox draw at their display's; Chrome's reference is drawn at it), inside the glass and
+// around what it holds (the overlay's form, which is page): the mean |difference| per channel (0..255), the same
+// within 10 px of the edge (rim), and the share of pixels off by more than 48. The browsers' pages already differ
+// (text, images, gradients), and the glass magnifies what it bends, so the bar is the glass, not the page: Chrome
+// draws its own glass over a picture of the browser's page without glass, and that ideal's distance from Chrome's
+// glass over its own page is what the browser's glass would be if it drew exactly as Chrome's. A case passes when the
+// browser's glass is no further from Chrome's than the ideal plus TOLERANCE, in every measure. The page without glass
+// (the floor, in the same box) is reported, and one too far from Chrome's is a wrong capture. The overlay's form is
+// typed into and clicked in every browser, and the page must have seen both.
 //
 // On a Mac only (Safari). Safari's and Firefox's windows are captured by the window server, which needs Screen
 // Recording permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
