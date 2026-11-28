@@ -66,6 +66,11 @@ export declare class Lens {
     private mapGrid;
     private grid;
     private reach;
+    private outsets;
+    private greys;
+    private exactKey;
+    private exactShown;
+    private exactTimer;
     private region;
     private mapKey;
     private lightKey;
@@ -230,6 +235,14 @@ export declare class Lens {
      */
     private applyLight;
     private applyStrength;
+    /**
+     * Bending a copy of the page, each pass reads a map of its own, which says where each of the element's device pixels
+     * reads: where Chromium's pass reads (reads.ts). A map is worked out for the scales it's drawn for, so while they
+     * change (a tween of the strength) the last maps are read at scales changed as theirs have (now and then a pixel off),
+     * and new ones are drawn once the scales have held for SETTLE ms.
+     */
+    private bendExactly;
+    private drawExactly;
     /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
     private drawKeyLight;
     /**

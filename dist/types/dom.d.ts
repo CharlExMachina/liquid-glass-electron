@@ -85,10 +85,9 @@ export declare function installStyles(): void;
  * filter to the GPU as a tree and draws a node once per read, and a filter there reads past its region; WebKit clips
  * a filter's input to its region, so a map stashed beside the element is gone by the next filter.
  *
- * `bentSecond`: a primitive's second input (in2) may be something bent. WebKit draws one that comes from an
- * feDisplacementMap, however far back, from the wrong place (a few hundred px off, the further from the page's top
- * left the worse); its first input is drawn right. Where it can't, the fringe is one bend, not three added up, and
- * what's added to the bent glass (a surface's clip, the key light) is reckoned from the backdrop.
+ * `read`: the whole device pixel the browser's feDisplacementMap reads for a shift of v px (measured with maps of a
+ * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
+ * WebKit toward zero after adding ½, Firefox toward zero. Outside Chromium the glass's maps are drawn for it (reads.ts).
  *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
@@ -96,7 +95,7 @@ export declare function installStyles(): void;
 export interface Engine {
     backdrop: boolean;
     stash: boolean;
-    bentSecond: boolean;
+    read: (v: number) => number;
 }
 export declare function engine(): Engine;
 /** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
