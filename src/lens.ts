@@ -17,7 +17,7 @@
 // Light doesn't bend: Fresnel, specular and edge light are a border-image, painted once and kept.
 import { gridField, roundedRect, signedDistance, squircle, type Field } from './field.ts';
 import { fieldLight, keyLightImage, keyLightTable, lightImage, tableMap, type MapGrid, type Pixels, type RGBA } from './maps.ts';
-import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, outlineShadow, tintGains, type Radii } from './optics.ts';
+import { blurSigma, boxShadow, clampRadii, colorMatrix, fringeShares, MAC_LENS_REACH, macFrost, macLensSize, macMaxLuma, oddBlurs, outlineShadow, tintGains, type Radii } from './optics.ts';
 import { blurOnly, encodeTables, engine, filterDefs, zeroResidual, greyDataURL, mapNodes, predecode, setAttrs, stashNodes, svgEl, toDataURL } from './dom.ts';
 import { chromiumShifts, exactMap, stretchMap, tableBytes, type ChromiumPass, type Greys } from './reads.ts';
 import { GlGlass, glSupported, isBackdropSource, sourceIdentity, watchSources, type BackdropSource, type GlFrame, type GlMap } from './webgl.ts';
@@ -132,7 +132,8 @@ export class Lens {
   // macOS's blur fill: the wider blur, and its opacity
   private fillBlur: SVGFEGaussianBlurElement | null = null;
   private fillAlpha: SVGFEColorMatrixElement | null = null;
-  private blurNode: SVGFEGaussianBlurElement | null = null;
+  // the frost: a blur, or in WebKit two (see frostTo)
+  private blurNodes: SVGFEGaussianBlurElement[] = [];
   private mixNode: SVGFECompositeElement | null = null;
   // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
   private surface: { images: [SVGFEImageElement, SVGFEImageElement]; gain: SVGFECompositeElement; offset: SVGFECompositeElement } | null = null;
@@ -496,7 +497,7 @@ export class Lens {
       this.setBackdrop(o.variant === 'identity' || s <= 0 ? 'none' : this.cssBackdrop());
     } else {
       this.recolour();
-      this.blurNode?.setAttribute('stdDeviation', (this.frost() * s).toFixed(2));
+      this.frostTo(this.frost() * s);
       this.fillBlur?.setAttribute('stdDeviation', (MAC_FILL_SIGMA * s).toFixed(2));
       this.fillAlpha?.setAttribute('values', fillAlpha(s));
       this.mixNode?.setAttribute('k2', String(o.opacity));
@@ -605,7 +606,8 @@ export class Lens {
     const o = this.options;
     this.pre?.remove();
     this.main?.remove();
-    this.pre = this.main = this.colour = this.blurNode = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+    this.blurNodes = [];
+    this.pre = this.main = this.colour = this.mixNode =this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
     this.keyKey = '';
     this.maps = [];
     this.passes = [];
@@ -656,8 +658,10 @@ export class Lens {
     // Frost of any amount is a Gaussian, so that a transition of it (to frost glass as it goes, say) never changes the
     // filter's structure, which costs a frame or more; none at all is the 3×3 smoothing.
     if (o.blurAmount > 0) {
-      this.blurNode = svgEl('feGaussianBlur', { in: src, stdDeviation: (sigma * this.amount()).toFixed(2), edgeMode: 'duplicate', result: 'smooth' });
-      first.append(this.blurNode);
+      // (WebKit's boxes are odd: a second blur there makes up for it, see frostTo)
+      this.blurNodes = (engine().oddBlur ? ['smooth1', 'smooth'] : ['smooth']).map((result, i) => svgEl('feGaussianBlur', { in: i ? 'smooth1' : src, edgeMode: 'duplicate', result }));
+      first.append(...this.blurNodes);
+      this.frostTo(sigma * this.amount());
       if (this.filled()) {
         // macOS's blur fill (regular glass): a wider blur of the backdrop, laid over the frost at 0.675 by darken in
         // the dark, lighten in the light (its glassBackground's inputBlurFill*). With the wider blur's alpha at that
@@ -939,6 +943,20 @@ export class Lens {
     return sigma * macFrost(s, o.variant === 'clear', env.dark) * focused;
   }
 
+  /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+  private frostTo(sigma: number) {
+    const sigmas = this.blurNodes.length > 1 ? oddBlurs(sigma, devicePixelRatio || 1) : [sigma];
+    let changed = false;
+    this.blurNodes.forEach((node, i) => {
+      const v = sigmas[i].toFixed(2);
+      if (node.getAttribute('stdDeviation') !== v) {
+        node.setAttribute('stdDeviation', v);
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
   // ---------------------------------------------------------------- size, map and light
 
   /** The shape changed (a container's members moved): draw it again now. */
@@ -969,7 +987,7 @@ export class Lens {
     if (o.bevelMode === 4) {
       if (!this.bends) this.setBackdrop(o.variant === 'identity' || this.amount() <= 0 ? 'none' : this.cssBackdrop());
       const set = (node: Element | null | undefined, k: string, v: string) => (node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0);
-      if (set(this.blurNode, 'stdDeviation', (this.frost() * this.amount()).toFixed(2)) + set(this.capNode?.firstElementChild, 'tableValues', this.capTable())
+      if (+this.frostTo(this.frost() * this.amount()) + set(this.capNode?.firstElementChild, 'tableValues', this.capTable())
         + set(this.colour, 'values', this.matrix().join(' '))) this.changed();
     }
     // The map and light are drawn for the settled size; meanwhile the old ones stretch.
@@ -1020,7 +1038,7 @@ export class Lens {
       // read at twice its largest shift (reads.ts), so they're what the passes read past the element, added up; past
       // that, the source is smoothed or frosted (3σ, at full strength). The map's image is fitted to its rectangle
       // only within the region.
-      const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+      const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
       const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
       setAttrs(this.main!, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
       this.mirror?.setSize(w, h, g);

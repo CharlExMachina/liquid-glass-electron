@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roundedRect } from '../../src/field.ts';
-import { blurSigma, boxShadow, boxShadowAlpha, colorMatrix, FRINGE, fringeShare, fringeShares, height, macFrost, macLens, macLensSize, macMaxLuma, outlineShadow, shiftAt, slope, switchLens, tintGains } from '../../src/optics.ts';
+import { blurSigma, boxShadow, boxShadowAlpha, colorMatrix, FRINGE, fringeShare, fringeShares, height, macFrost, macLens, macLensSize, macMaxLuma, oddBlurs, outlineShadow, shiftAt, slope, switchLens, tintGains } from '../../src/optics.ts';
 
 const near = (a: number, b: number, eps = 1e-6, msg?: string) => assert.ok(Math.abs(a - b) <= eps, msg ?? `${a} ≉ ${b}`);
 const defaults = { refraction: 0.69, bevel: 40, dome: false, magnify: true };
@@ -198,4 +198,32 @@ test('macOS\'s frost and brightness cap follow the size, and its outline the edg
   assert.equal(outlineShadow({ outline: 0.3, outlineTop: 0.1 }, 1, 2), '-0.5px 0 0 0 rgb(0 0 0 / 0.3), 0.5px 0 0 0 rgb(0 0 0 / 0.3), 0 -0.5px 0 0 rgb(0 0 0 / 0.1), 0 0.5px 0 0 rgb(0 0 0 / 0.1)');
   assert.equal(outlineShadow({ outline: 0.3, outlineTop: 0 }, 0.5, 1), '-1px 0 0 0 rgb(0 0 0 / 0.15), 1px 0 0 0 rgb(0 0 0 / 0.15)');
   assert.equal(outlineShadow({ outline: 0, outlineTop: 0 }), 'none');
+});
+
+test("WebKit's two blurs of odd boxes blur a step as Chromium's one blur does", () => {
+  // a box blur's size for σ device px, as Skia and WebKit work it out (WebKit's made odd)
+  const k = (3 * Math.sqrt(2 * Math.PI)) / 4, size = (sd: number) => Math.floor(sd * k + 0.5);
+  const N = 400, step = Array.from({ length: N }, (_, i) => (i >= N / 2 ? 255 : 0));
+  const box = (a: number[], n: number, left: number) => a.map((_, i) => {
+    let s = 0;
+    for (let j = i - left; j < i - left + n; j++) s += a[Math.min(Math.max(j, 0), N - 1)];
+    return s / n;
+  });
+  const webkit = (a: number[], sd: number) => {
+    const e = size(sd) | 1;
+    return sd > 0 ? box(box(box(a, e, (e - 1) / 2), e, (e - 1) / 2), e, (e - 1) / 2) : a;
+  };
+  for (const dpr of [1, 2]) for (const sigma of [1.02, 2.1, 3.79, 6.23, 20.19]) {
+    const d = size(sigma * dpr);
+    const chromium = d % 2 ? box(box(box(step, d, (d - 1) / 2), d, (d - 1) / 2), d, (d - 1) / 2) : box(box(box(step, d, d / 2), d, d / 2 - 1), d + 1, d / 2);
+    const [a, b] = oddBlurs(sigma, dpr), ours = webkit(webkit(step, a * dpr), b * dpr), one = webkit(step, sigma * dpr);
+    const off = (p: number[]) => Math.max(...p.map((v, i) => Math.abs(Math.round(v) - Math.round(chromium[i]))));
+    // (an odd box is WebKit's own; a box of 2, the least, no two odd ones come nearer than one)
+    if (d % 2 || d < 4) {
+      assert.deepEqual([a, b], [sigma, 0]);
+      continue;
+    }
+    assert.ok(off(ours) < off(one) || off(ours) <= 1, `σ ${sigma} at ${dpr}×: ${off(ours)} levels off, against ${off(one)} with one blur`);
+    assert.ok(off(ours) <= (d < 8 ? 5 : 2), `σ ${sigma} at ${dpr}×: ${off(ours)} levels off`);
+  }
 });
