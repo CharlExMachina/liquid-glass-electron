@@ -37,9 +37,10 @@ export declare class Lens {
     private maps;
     private colour;
     private capNode;
+    private luma;
     private fillBlur;
     private fillAlpha;
-    private blurNode;
+    private blurNodes;
     private mixNode;
     private surface;
     private key;
@@ -66,6 +67,11 @@ export declare class Lens {
     private mapGrid;
     private grid;
     private reach;
+    private outsets;
+    private greys;
+    private exactKey;
+    private exactShown;
+    private exactTimer;
     private region;
     private mapKey;
     private lightKey;
@@ -194,10 +200,15 @@ export declare class Lens {
     private maxLuma;
     /** Whether macOS's cap on dark regular glass's brightness applies. */
     private capped;
-    /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
+    /**
+     * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+     * current strength.
+     */
     private capTable;
     /** The frost, σ px: blurAmount's, and for macOS's glass (bevelMode 4) sized by the element as macOS sizes it. */
     private frost;
+    /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+    private frostTo;
     /** The shape changed (a container's members moved): draw it again now. */
     reshape(): void;
     private layout;
@@ -227,6 +238,20 @@ export declare class Lens {
      */
     private applyLight;
     private applyStrength;
+    /**
+     * Bending a copy of the page, each pass reads a map of its own, which says where each of the element's device pixels
+     * reads: where Chromium's pass reads (reads.ts). A map is worked out for the scales it's drawn for, so while they
+     * change (a tween of the strength) the last maps are read at scales changed as theirs have (now and then a pixel off),
+     * and new ones are drawn once the scales have held for SETTLE ms.
+     */
+    private bendExactly;
+    /**
+     * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+     * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+     * the pass's place. One tile about no shift is the pass's own displacement.
+     */
+    private tile;
+    private drawExactly;
     /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
     private drawKeyLight;
     /**
@@ -237,6 +262,11 @@ export declare class Lens {
     private tweenBulge;
     private setPressed;
     private recolour;
+    /**
+     * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+     * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+     */
+    private applyColour;
     private bindPointer;
     destroy(): void;
 }

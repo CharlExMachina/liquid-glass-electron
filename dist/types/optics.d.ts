@@ -101,6 +101,13 @@ export declare function lightAt(d: number, nx: number, ny: number, top: number, 
  */
 export declare const blurSigma: (blurAmount: number) => number;
 /**
+ * Two blurs in a row, σ px each, that blur as Chromium's one of `sigma` does in WebKit, whose boxes are all odd (dom.ts,
+ * engine). Chromium's boxes are d, d and d + 1 device px; where d is even, the first blur is three of d − 1 and the
+ * second three of the odd size closest to making up the rest of Chromium's variance (a step comes out within a level
+ * of Chromium's from d = 8 on, and 5 levels off at d = 4, against 9 with one blur). Where d is odd, `sigma` and none.
+ */
+export declare function oddBlurs(sigma: number, dpr: number): [number, number];
+/**
  * Its tint: a mix toward the colour multiplied by (0.92, 0.95, 1.05), a cool glass. With a tint colour of our own,
  * the mix is toward the colour multiplied by that. Returned as the diagonal of a colour matrix.
  */

@@ -406,7 +406,9 @@ function engine() {
   if (detected) return detected;
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent, isChromium = chromium();
   const backdrop = isChromium && !globalThis.LIQUID_GLASS_MIRROR;
-  return detected = { backdrop, bentSecond: isChromium || !/AppleWebKit\//.test(ua) };
+  const webkit = !isChromium && /AppleWebKit\//.test(ua);
+  const read = isChromium ? (v) => Math.floor(v + 0.5) : webkit ? (v) => Math.trunc(v + 0.5) : Math.trunc;
+  return detected = { backdrop, read, nudge: webkit ? 0.502 / 255 : 0, oddBlur: webkit, cuts: !webkit };
 }
 function chromium() {
   if (typeof navigator === "undefined") return false;
@@ -576,6 +578,12 @@ function lightAt(d, nx, ny, top, shortHalf, zR, o) {
   return 1 - (1 - added) * (1 - fres * 0.2);
 }
 var blurSigma = (blurAmount) => Math.max(blurAmount, 0) * Math.sqrt(3) * 1.75 * 2.5;
+function oddBlurs(sigma, dpr) {
+  const k = 3 * Math.sqrt(2 * Math.PI) / 4, d = Math.floor(sigma * dpr * k + 0.5);
+  if (d % 2 || d < 4) return [sigma, 0];
+  const odd = (v) => 2 * Math.round((v - 1) / 2) + 1;
+  return [(d - 1) / (k * dpr), odd(Math.sqrt((8 * d + 1) / 3)) / (k * dpr)];
+}
 function tintGains(strength, rgb = [0.92, 0.95, 1.05]) {
   return rgb.map((c) => 1 + (c - 1) * strength);
 }
@@ -990,6 +998,128 @@ function fieldLight(f, bevel, o, shadow, scale, pad, fill = null) {
     }
   }
   return { light: { width, height: height2, data: light }, shadow: { width, height: height2, data: shade }, mask: { width, height: height2, data: mask }, pad };
+}
+
+// src/reads.ts
+function mitchell(x) {
+  x = Math.abs(x);
+  return (x < 1 ? 7 * x ** 3 - 12 * x ** 2 + 16 / 3 : x < 2 ? -7 / 3 * x ** 3 + 12 * x ** 2 - 20 * x + 32 / 3 : 0) / 6;
+}
+function stretchMap(pixels, rect, w, h, dpr, cover = false) {
+  const width = Math.max(1, Math.ceil(w * dpr - 1e-6)), height2 = Math.max(1, Math.ceil(h * dpr - 1e-6));
+  const planes = Array.from({ length: cover ? 3 : 2 }, () => new Uint8Array(width * height2));
+  const { width: W, height: H, data } = pixels;
+  const cubic = W < rect.w * dpr && H < rect.h * dpr;
+  const axis = (n, from, size, count) => {
+    const at = new Int32Array(4 * n), weight = new Float64Array(4 * n);
+    for (let i = 0; i < n; i++) {
+      const u = ((i + 0.5) / dpr - from) / size * count - 0.5, f = Math.floor(u), t = u - f;
+      for (let k = 0; k < 4; k++) {
+        at[4 * i + k] = Math.min(Math.max(f - 1 + k, 0), count - 1);
+        weight[4 * i + k] = cubic ? mitchell(k - 1 - t) : k === 1 ? 1 - t : k === 2 ? t : 0;
+      }
+    }
+    return { at, weight };
+  };
+  const cols = axis(width, rect.x, rect.w, W), rows = axis(height2, rect.y, rect.h, H);
+  const column = new Float64Array(W), { at: ca, weight: cw } = cols;
+  for (let ch = 0; ch < planes.length; ch++) {
+    const plane = planes[ch];
+    for (let j = 0, q = 0; j < height2; j++, q += 4) {
+      const r0 = rows.at[q] * W * 4 + ch, r1 = rows.at[q + 1] * W * 4 + ch, r2 = rows.at[q + 2] * W * 4 + ch, r3 = rows.at[q + 3] * W * 4 + ch;
+      const w0 = rows.weight[q], w1 = rows.weight[q + 1], w2 = rows.weight[q + 2], w3 = rows.weight[q + 3];
+      for (let c = 0, o = 0; c < W; c++, o += 4) column[c] = w0 * data[r0 + o] + w1 * data[r1 + o] + w2 * data[r2 + o] + w3 * data[r3 + o];
+      for (let i = 0, k = 0, p = j * width; i < width; i++, k += 4, p++) {
+        const v = cw[k] * column[ca[k]] + cw[k + 1] * column[ca[k + 1]] + cw[k + 2] * column[ca[k + 2]] + cw[k + 3] * column[ca[k + 3]];
+        plane[p] = Math.round(v < 0 ? 0 : v > 255 ? 255 : v);
+      }
+    }
+  }
+  return { width, height: height2, across: planes[0], down: planes[1], cover: planes[2] ?? null };
+}
+var tableBytes = (values, map = true) => Uint8Array.from(values.split(" "), (v) => Math.min(255, Math.round(Number(v) * 255 - (map ? 0.25 : 0))));
+function chromiumShifts(g, across, down, pass, dpr) {
+  const n = g.width * g.height, x = new Int16Array(n), y = new Int16Array(n);
+  const S = pass.scale * dpr, ox = Math.round(pass.dx * dpr), oy = Math.round(pass.dy * dpr);
+  const q = +pass.down.toFixed(5), o = +(0.5 * (1 - q)).toFixed(5) * 255;
+  const xs = new Int16Array(256);
+  for (let a = 0; a < 256; a++) xs[a] = Math.floor(S * (a / 255 - 0.5) + 0.5) - ox;
+  let most2 = 0;
+  for (let p = 0; p < n; p++) {
+    const A = across[g.across[p]], D = down[g.down[p]];
+    const Dc = pass.down === 1 ? D : Math.min(Math.max(q * D + o, 0), 255);
+    const u = A ? Math.round(Dc * A / 255) / A : 0.5;
+    x[p] = xs[A];
+    y[p] = Math.floor(S * (u - 0.5) + 0.5) - oy;
+    most2 = Math.max(most2, Math.abs(x[p]), Math.abs(y[p]));
+  }
+  return { x, y, most: most2 };
+}
+var MOST = 126;
+var TILES = 16;
+function tiles(s, width, height2, cover) {
+  if (s.most <= MOST) return [{ x: 0, y: 0, w: width, h: height2, dx: 0, dy: 0 }];
+  const out = [];
+  const cut = (x, y, w, h) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let j = y; j < y + h; j++) for (let i = x, p = j * width + x; i < x + w; i++, p++) {
+      if (cover && !cover[p]) continue;
+      x0 = Math.min(x0, s.x[p]);
+      x1 = Math.max(x1, s.x[p]);
+      y0 = Math.min(y0, s.y[p]);
+      y1 = Math.max(y1, s.y[p]);
+    }
+    const across = x1 - x0 > 2 * MOST, down = y1 - y0 > 2 * MOST;
+    if (!across && !down) {
+      out.push({ x, y, w, h, dx: x0 > x1 ? 0 : Math.round((x0 + x1) / 2), dy: x0 > x1 ? 0 : Math.round((y0 + y1) / 2) });
+      return out.length <= TILES;
+    }
+    if (out.length >= TILES) return false;
+    if (across && w > 1 || h === 1) return cut(x, y, w >> 1, h) && cut(x + (w >> 1), y, w - (w >> 1), h);
+    return cut(x, y, w, h >> 1) && cut(x, y + (h >> 1), w, h - (h >> 1));
+  };
+  return cut(0, 0, width, height2) ? out : null;
+}
+function exactMap(s, width, height2, read, cover = null, cut = true) {
+  const parts = cut && tiles(s, width, height2, cover) || [{ x: 0, y: 0, w: width, h: height2, dx: 0, dy: 0 }];
+  const H = Math.min(parts.length > 1 ? MOST : s.most, 32767), scale = 2 * (H + 1);
+  const lut = new Uint8Array(2 * H + 1), best = new Float64Array(2 * H + 1).fill(-1);
+  const at = (c) => scale * (c / 255 - 0.5);
+  for (let c = 0; c < 256; c++) {
+    const r = read(at(c));
+    if (r < -H || r > H) continue;
+    let room = 0;
+    while (room < 0.5 && read(at(c - room - 0.01)) === r && read(at(c + room + 0.01)) === r) room += 0.01;
+    if (room > best[r + H]) {
+      best[r + H] = room;
+      lut[r + H] = c;
+    }
+  }
+  for (let t = 0; t <= 2 * H; t++) {
+    if (best[t] >= 0) continue;
+    for (let d = 1; d <= 2 * H; d++) {
+      if (t - d >= 0 && best[t - d] >= 0) {
+        lut[t] = lut[t - d];
+        break;
+      }
+      if (t + d <= 2 * H && best[t + d] >= 0) {
+        lut[t] = lut[t + d];
+        break;
+      }
+    }
+  }
+  const byte = (v) => lut[Math.min(Math.max(v, -H), H) + H];
+  const data = new Uint8ClampedArray(width * height2 * 4);
+  for (const t of parts) {
+    for (let j = t.y; j < t.y + t.h; j++) for (let i = t.x, p = j * width + i; i < t.x + t.w; i++, p++) {
+      const k = 4 * p;
+      data[k] = byte(s.y[p] - t.dy);
+      data[k + 1] = byte(s.x[p] - t.dx);
+      if (cover) data[k + 2] = cover[p];
+      data[k + 3] = 255;
+    }
+  }
+  return { pixels: { width, height: height2, data }, scale, tiles: parts };
 }
 
 // src/watch.ts
@@ -1952,8 +2082,11 @@ var Mirror = class {
   // the page's stylesheets (those outside its body), and each's copy
   sheets;
   sheetCopies = [];
-  // the viewport, placed (and scaled, as the glass is) so that it lines up with the page; and in it, where the
-  // document's top left is (the initial containing block), scrolled as the page is
+  // what the copy holds of the page: the filter's region (see setSize); in it the viewport, placed (and scaled, as the
+  // glass is) so that it lines up with the page; and in that, where the document's top left is (the initial
+  // containing block), scrolled as the page is
+  held;
+  reach = 0;
   viewport;
   icb;
   // the copies of the root and the body, and of every node in the body that's copied
@@ -1990,7 +2123,10 @@ var Mirror = class {
     this.icb = document.createElement("div");
     this.icb.style.cssText = "all:initial;display:block;position:absolute;";
     this.viewport.append(this.icb);
-    this.root.append(this.sheets, this.viewport);
+    this.held = document.createElement("div");
+    this.held.style.cssText = "all:initial;display:block;position:absolute;overflow:clip;";
+    this.held.append(this.viewport);
+    this.root.append(this.sheets, this.held);
     mirrors.add(this);
     start();
   }
@@ -2002,11 +2138,25 @@ var Mirror = class {
     this.clip.style.display = css === "none" ? "none" : "";
     if (css !== "none") wake();
   }
-  /** The glass's border box: its size, and its borders (the clip is placed in its padding box). */
-  setSize(w, h) {
-    const cs = getComputedStyle(this.glass);
+  /**
+   * The glass's border box: its size, and its borders (the clip is placed in its padding box); and how far past it the
+   * filter's region reaches, which is as far as the copy goes. WebKit draws the filter's input from as far up and to
+   * the left as its outsets for the filter reach (it adds up displacements' half scales), and fits that in the region
+   * as if it started where the region does: past a region that reaches less far, the copy would be drawn moved right
+   * and down by the difference. Nor does it go past the glass's right and bottom edges where Chromium's backdrop
+   * filter has nothing of the page there: at any device pixel ratio but 1 (measured at 1.5, 2 and 3 with the frost of
+   * macOS's glass, which reads furthest: it blurs there as a copy cut at those edges does, to a hundredth of a level).
+   */
+  setSize(w, h, reach) {
+    const cs = getComputedStyle(this.glass), past = devicePixelRatio === 1 ? reach : 0;
     Object.assign(this.clip.style, { left: `${-(parseFloat(cs.borderLeftWidth) || 0)}px`, top: `${-(parseFloat(cs.borderTopWidth) || 0)}px`, width: `${w}px`, height: `${h}px` });
     Object.assign(this.host.style, { width: `${w}px`, height: `${h}px` });
+    Object.assign(this.held.style, { left: `${-reach}px`, top: `${-reach}px`, width: `${w + reach + past}px`, height: `${h + reach + past}px` });
+    if (reach !== this.reach) {
+      this.reach = reach;
+      this.placed = "";
+      this.place();
+    }
   }
   destroy() {
     mirrors.delete(this);
@@ -2224,9 +2374,11 @@ var Mirror = class {
     if (key === this.placed) return false;
     const resized = this.placed.split(",").slice(6).join() !== key.split(",").slice(6).join();
     this.placed = key;
+    const sx = (Math.round(r.left) - r.left) / kx, sy = (Math.round(r.top) - r.top) / ky;
+    Object.assign(this.host.style, { left: `${sx}px`, top: `${sy}px` });
     Object.assign(this.viewport.style, {
-      left: `${-r.left / kx}px`,
-      top: `${-r.top / ky}px`,
+      left: `${-r.left / kx - sx + this.reach}px`,
+      top: `${-r.top / ky - sy + this.reach}px`,
       width: `${doc.clientWidth}px`,
       height: `${doc.clientHeight}px`,
       transform: kx === 1 && ky === 1 ? "" : `scale(${1 / kx}, ${1 / ky})`
@@ -2376,6 +2528,7 @@ function warnOnce(about, ...message) {
   console.warn("liquid-glass-electron:", ...message);
 }
 var mapCache = /* @__PURE__ */ new Map();
+var exactCache = /* @__PURE__ */ new Map();
 var keyCache = /* @__PURE__ */ new Map();
 var lightCache = /* @__PURE__ */ new Map();
 var remember = (m, k, v) => {
@@ -2392,15 +2545,19 @@ var Lens = class {
   // the filters and the nodes that change
   pre = null;
   main = null;
-  // the map (drawn for refraction 1: the shift is linear in it, so a scale stands for it)
+  // the map (drawn for refraction 1: the shift is linear in it, so a scale stands for it); bending a copy of the page,
+  // its pixels and its tables' bytes, which the passes' own maps are worked out from (see bendExactly)
   maps = [];
   colour = null;
-  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed
+  // macOS's cap on dark glass's brightness: a table from the luma (in the colour's alpha) to how much it's dimmed;
+  // bending a copy of the page, the luma as a grey of its own (see build)
   capNode = null;
+  luma = null;
   // macOS's blur fill: the wider blur, and its opacity
   fillBlur = null;
   fillAlpha = null;
-  blurNode = null;
+  // the frost: a blur, or in WebKit two (see frostTo)
+  blurNodes = [];
   mixNode = null;
   // the surface (GlassOptions.surface): its image, and the composites that apply its gain and offset
   surface = null;
@@ -2414,7 +2571,8 @@ var Lens = class {
   structure = "";
   following = 0;
   lightUrl = null;
-  // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2)
+  // the bending passes: one, or with fringing red's, green's and blue's (`channel` 0, 1, 2); each with its source's move,
+  // or, bending a copy of the page, its own map, read in tiles where it has them (see tile)
   passes = [];
   // with fringing, red's and blue's maps (see applyStrength)
   fringeMaps = [];
@@ -2443,6 +2601,15 @@ var Lens = class {
   grid = null;
   // how far past the edge the rim samples the backdrop, px: the filters reach that far
   reach = 0;
+  // bending a copy of the page, how far past the element the filter reaches: what each pass's own map reads past it,
+  // added up (see place())
+  outsets = 0;
+  // bending a copy of the page: the map's greys at each device pixel; the passes' own maps' key, and what those shown
+  // were drawn for (see bendExactly)
+  greys = null;
+  exactKey = "";
+  exactShown = null;
+  exactTimer = 0;
   region = { x: 0, y: 0, w: 0, h: 0 };
   mapKey = "";
   lightKey = "";
@@ -2630,7 +2797,7 @@ var Lens = class {
     if (!this.bends || this.gl || this.mirror || this.isFree() || this.shape || this.layer || o.surface || o.backdrop || o.distortion > 0 || this.amount() <= 0 || !this.main) return null;
     if (this.keyed() && (!this.key || !this.keyPixels)) return null;
     const map = this.maps[0];
-    if (!map.images[0].getAttribute("href") || !map.rimPx || !this.mapGrid) return null;
+    if (!map.tables || !map.images[0].getAttribute("href") || !map.rimPx || !this.mapGrid) return null;
     const first = this.pre ?? this.main;
     return {
       filters: this.pre ? [this.pre, this.main] : [this.main],
@@ -2723,7 +2890,7 @@ var Lens = class {
       this.setBackdrop(o.variant === "identity" || s <= 0 ? "none" : this.cssBackdrop());
     } else {
       this.recolour();
-      this.blurNode?.setAttribute("stdDeviation", (this.frost() * s).toFixed(2));
+      this.frostTo(this.frost() * s);
       this.fillBlur?.setAttribute("stdDeviation", (MAC_FILL_SIGMA * s).toFixed(2));
       this.fillAlpha?.setAttribute("values", fillAlpha(s));
       this.mixNode?.setAttribute("k2", String(o.opacity));
@@ -2745,8 +2912,9 @@ var Lens = class {
       const url = this.options.surface?.[i] ?? "";
       if (image2.getAttribute("href") !== url) image2.setAttribute("href", url);
     });
-    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4) });
-    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: +(-s / 2).toFixed(4) });
+    const nudge = engine().nudge;
+    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4), ...nudge ? { k4: +nudge.toFixed(6) } : {} });
+    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: nudge ? +(-s / 2 + nudge).toFixed(6) : +(-s / 2).toFixed(4) });
   }
   /** Whether there's macOS's key light. */
   keyed() {
@@ -2815,12 +2983,16 @@ var Lens = class {
     const o = this.options;
     this.pre?.remove();
     this.main?.remove();
-    this.pre = this.main = this.colour = this.blurNode = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
+    this.blurNodes = [];
+    this.pre = this.main = this.colour = this.luma = this.mixNode = this.capNode = this.fillBlur = this.fillAlpha = this.surface = this.key = null;
     this.keyKey = "";
     this.maps = [];
     this.passes = [];
     this.fringeMaps = [];
-    this.reach = 0;
+    this.reach = this.outsets = 0;
+    this.exactKey = "";
+    this.exactShown = null;
+    clearTimeout(this.exactTimer);
     this.mapKey = "";
     const source = this.glNow;
     this.bends = this.bendsNow();
@@ -2836,22 +3008,25 @@ var Lens = class {
     }
     if (mirrored) this.mirror ??= new Mirror(this.el);
     const sigma = this.frost();
+    const rounded = (k) => engine().nudge ? { [k]: +engine().nudge.toFixed(6) } : {};
     if (!this.bends) {
       this.filterCss = o.variant === "identity" ? "none" : this.cssBackdrop();
       this.setBackdrop(this.amount() > 0 ? this.filterCss : "none");
       return;
     }
     const region = { filterUnits: "userSpaceOnUse", primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB", x: 0, y: 0, width: 1, height: 1 };
-    const fringe = o.chromAberration > 0 && engine().bentSecond;
+    const fringe = o.chromAberration > 0;
     const chain = fringe && engine().backdrop;
     const first = svgEl("filter", { ...region, id: chain ? `${this.id}a` : this.id });
     const second = chain ? svgEl("filter", { ...region, id: this.id }) : first;
     let src = "SourceGraphic";
     if (o.blurAmount > 0) {
-      this.blurNode = svgEl("feGaussianBlur", { in: src, stdDeviation: (sigma * this.amount()).toFixed(2), edgeMode: "duplicate", result: "smooth" });
-      first.append(this.blurNode);
+      const edgeMode = mirrored ? "none" : "duplicate";
+      this.blurNodes = (engine().oddBlur ? ["smooth1", "smooth"] : ["smooth"]).map((result, i) => svgEl("feGaussianBlur", { in: i ? "smooth1" : src, edgeMode, result }));
+      first.append(...this.blurNodes);
+      this.frostTo(sigma * this.amount());
       if (this.filled()) {
-        this.fillBlur = svgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode: "duplicate", result: "wide0" });
+        this.fillBlur = svgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: (MAC_FILL_SIGMA * this.amount()).toFixed(2), edgeMode, result: "wide0" });
         this.fillAlpha = svgEl("feColorMatrix", { in: "wide0", type: "matrix", values: fillAlpha(this.amount()), result: "wide" });
         first.append(this.fillBlur, this.fillAlpha, svgEl("feBlend", { in: "wide", in2: "smooth", mode: this.host.env().dark ? "darken" : "lighten", result: "filled" }));
         src = "filled";
@@ -2859,7 +3034,8 @@ var Lens = class {
         src = "smooth";
       }
     } else if (o.smooth) {
-      first.append(svgEl("feConvolveMatrix", { in: src, ...smoothKernel(pointSmoothing()), edgeMode: "none", preserveAlpha: "true", result: "smooth" }));
+      const unit2 = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
+      first.append(svgEl("feConvolveMatrix", { in: src, ...smoothKernel(pointSmoothing()), ...unit2, ...rounded("bias"), edgeMode: "none", preserveAlpha: "true", result: "smooth" }));
       src = "smooth";
     }
     if (o.distortion > 0) {
@@ -2871,33 +3047,50 @@ var Lens = class {
       src = "grain";
     }
     const colourInto = (filter, input) => {
-      this.colour = svgEl("feColorMatrix", { in: input, type: "matrix", values: this.matrix().join(" "), result: "coloured" });
+      this.colour = svgEl("feColorMatrix", { in: input, type: "matrix", result: "coloured" });
       filter.append(this.colour);
-      if (!this.capped()) return "coloured";
-      this.capNode = svgEl("feComponentTransfer", { in: "coloured", result: "dimmed" }, svgEl("feFuncA", { type: "table", tableValues: this.capTable() }));
-      filter.append(
-        this.capNode,
-        svgEl("feFlood", { "flood-color": "#000", "flood-opacity": 1, result: "black" }),
-        svgEl("feComposite", { in: "dimmed", in2: "black", operator: "over", result: "capped0" }),
-        // where the backdrop is transparent (a transparent or vibrant window's), the glass stays so
-        svgEl("feComposite", { in: "capped0", in2: "SourceGraphic", operator: "in", result: "capped" })
-      );
-      return "capped";
+      if (this.capped()) {
+        if (mirrored) {
+          this.luma = svgEl("feColorMatrix", { in: input, type: "matrix", result: "luma" });
+          this.capNode = svgEl("feComponentTransfer", { in: "luma", result: "dimmed" }, ...["feFuncR", "feFuncG", "feFuncB"].map((f) => svgEl(f, { type: "table" })));
+          filter.append(this.luma, this.capNode, svgEl("feBlend", { in: "coloured", in2: "dimmed", mode: "multiply", result: "capped0" }));
+        } else {
+          this.capNode = svgEl("feComponentTransfer", { in: "coloured", result: "dimmed" }, svgEl("feFuncA", { type: "table" }));
+          filter.append(
+            this.capNode,
+            svgEl("feFlood", { "flood-color": "#000", "flood-opacity": 1, result: "black" }),
+            svgEl("feComposite", { in: "dimmed", in2: "black", operator: "over", result: "capped0" })
+          );
+        }
+        filter.append(svgEl("feComposite", { in: "capped0", in2: "SourceGraphic", operator: "in", result: "capped" }));
+      }
+      this.applyColour();
+      return this.capped() ? "capped" : "coloured";
     };
     const late = fringe && this.mixesColour();
     if (!late) src = colourInto(first, src);
     if (chain) src = "SourceGraphic";
-    const { images: images2, nodes, tables, cover } = mapNodes("map0raw", "map0", this.isFree() ? 3 : 2);
-    second.append(...nodes);
-    this.maps.push({ images: images2, tables, cover, rimPx: 0, zero: { x: 0, y: 0 } });
+    if (mirrored) {
+      this.maps.push({ images: [], tables: null, cover: null, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+    } else {
+      const { images: images2, nodes, tables, cover } = mapNodes("map0raw", "map0", this.isFree() ? 3 : 2);
+      second.append(...nodes);
+      this.maps.push({ images: images2, tables, cover, rimPx: 0, zero: { x: 0, y: 0 }, source: null });
+    }
     const pass = (result, channel, map) => {
+      if (mirrored) {
+        const image2 = svgEl("feImage", { preserveAspectRatio: "none", x: 0, y: 0, width: 1, height: 1, result: `${result}map` });
+        const node2 = svgEl("feDisplacementMap", { in: src, in2: `${result}map`, xChannelSelector: "G", yChannelSelector: "R", result });
+        this.passes.push({ node: node2, source: null, image: image2, channel, map: 0, tiles: [], merge: null });
+        return [image2, node2];
+      }
       const source2 = svgEl("feOffset", { in: src, dx: 0, dy: 0, result: `${result}in` });
       const node = svgEl("feDisplacementMap", { in: `${result}in`, in2: map, xChannelSelector: "A", yChannelSelector: "R", result });
-      this.passes.push({ node, source: source2, channel, map: 0 });
+      this.passes.push({ node, source: source2, image: null, channel, map: 0, tiles: [], merge: null });
       return [source2, node];
     };
     if (fringe) {
-      this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: "map0raw_y", type: "matrix", values: downScale(1), result: `${m}_d` }));
+      if (!mirrored) this.fringeMaps = ["mapr", "mapb"].map((m) => svgEl("feColorMatrix", { in: "map0raw_y", type: "matrix", values: downScale(1), result: `${m}_d` }));
       this.fringeMaps.forEach((n, i) => second.append(n, svgEl("feComposite", { in: n.getAttribute("result"), in2: "map0_a", operator: "in", result: ["mapr", "mapb"][i] })));
       ["r", "g", "b"].forEach((ch, k) => second.append(
         ...pass(`${ch}0`, k, ["mapr", "map0", "mapb"][k]),
@@ -2911,18 +3104,19 @@ var Lens = class {
     } else {
       second.append(...pass("bent", 1, "map0"));
     }
+    if (mirrored && this.isFree()) second.append(svgEl("feColorMatrix", { in: this.passes[0].image.getAttribute("result"), type: "matrix", values: "0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0", result: "map0_cover" }));
     if (o.opacity < 1) {
-      this.mixNode = svgEl("feComposite", { in: "bent", in2: src, operator: "arithmetic", k2: o.opacity, k3: 1 - o.opacity, result: "mixed" });
+      this.mixNode = svgEl("feComposite", { in: "bent", in2: src, operator: "arithmetic", k2: o.opacity, k3: 1 - o.opacity, ...rounded("k4"), result: "mixed" });
       second.append(this.mixNode);
     }
     let out = this.mixNode ? "mixed" : "bent";
     if (late) out = colourInto(second, out);
     if (o.surface) {
-      const images3 = ["gain", "offset"].map((result, i) => svgEl("feImage", { href: o.surface[i], preserveAspectRatio: "none", result }));
+      const images2 = ["gain", "offset"].map((result, i) => svgEl("feImage", { href: o.surface[i], preserveAspectRatio: "none", result }));
       const gain = svgEl("feComposite", { in: out, in2: "gain", operator: "arithmetic", result: "gained" });
       const offset = svgEl("feComposite", { in: "gained", in2: "offset", operator: "arithmetic", result: "surfaced0" });
-      second.append(images3[0], gain, images3[1], offset, svgEl("feComposite", { in: "surfaced0", in2: engine().bentSecond ? out : "SourceGraphic", operator: "in", result: "surfaced" }));
-      this.surface = { images: images3, gain, offset };
+      second.append(images2[0], gain, images2[1], offset, svgEl("feComposite", { in: "surfaced0", in2: out, operator: "in", result: "surfaced" }));
+      this.surface = { images: images2, gain, offset };
       this.applySurface();
       out = "surfaced";
     }
@@ -2930,13 +3124,13 @@ var Lens = class {
       const image2 = svgEl("feImage", { preserveAspectRatio: "none", x: 0, y: 0, width: 1, height: 1, result: "keylight" });
       const table = svgEl(
         "feComponentTransfer",
-        { in: engine().bentSecond ? out : src, result: "keyd" },
+        { in: out, result: "keyd" },
         ...["feFuncR", "feFuncG", "feFuncB"].map((f) => svgEl(f, { type: "table", tableValues: this.keyTable().join(" ") }))
       );
       second.append(
         image2,
         table,
-        svgEl("feComposite", { in: "keyd", in2: "keylight", operator: "arithmetic", k1: 1, result: "keym" }),
+        svgEl("feComposite", { in: "keyd", in2: "keylight", operator: "arithmetic", k1: 1, ...rounded("k4"), result: "keym" }),
         svgEl("feComposite", { in: out, in2: "keym", operator: "arithmetic", k2: 1, k3: 1, result: "keyed" })
       );
       this.key = { image: image2, table };
@@ -3047,11 +3241,14 @@ var Lens = class {
     const o = this.options;
     return o.bevelMode === 4 && o.variant === "regular" && this.host.env().dark;
   }
-  /** The cap's table: from 0.5 + luma / 2 (in alpha) to the share of the colour kept, at the current strength. */
-  capTable() {
+  /**
+   * The cap's table: from 0.5 + luma / 2 (in alpha), or from the luma (`luma`), to the share of the colour kept, at the
+   * current strength.
+   */
+  capTable(luma = false) {
     const cap = 1 + (this.maxLuma() - 1) * this.amount();
     return Array.from({ length: 33 }, (_, k) => {
-      const l = 2 * (k / 32) - 1;
+      const l = luma ? k / 32 : 2 * (k / 32) - 1;
       return +(l <= cap ? 1 : cap / l).toFixed(4);
     }).join(" ");
   }
@@ -3062,6 +3259,19 @@ var Lens = class {
     const s = Math.min(this.w, this.h), env = this.host.env();
     const focused = o.variant === "regular" && env.active !== false ? 0.25 + 0.5 * Math.min(Math.max((s - 64) / 96, 0), 1) : 1;
     return sigma * macFrost(s, o.variant === "clear", env.dark) * focused;
+  }
+  /** The frost's blur set to σ px, as Chromium blurs (in WebKit, two blurs: optics.ts, oddBlurs). True if it changed. */
+  frostTo(sigma) {
+    const sigmas = this.blurNodes.length > 1 ? oddBlurs(sigma, devicePixelRatio || 1) : [sigma];
+    let changed2 = false;
+    this.blurNodes.forEach((node, i) => {
+      const v = sigmas[i].toFixed(2);
+      if (node.getAttribute("stdDeviation") !== v) {
+        node.setAttribute("stdDeviation", v);
+        changed2 = true;
+      }
+    });
+    return changed2;
   }
   // ---------------------------------------------------------------- size, map and light
   /** The shape changed (a container's members moved): draw it again now. */
@@ -3088,7 +3298,7 @@ var Lens = class {
     if (o.bevelMode === 4) {
       if (!this.bends) this.setBackdrop(o.variant === "identity" || this.amount() <= 0 ? "none" : this.cssBackdrop());
       const set = (node, k, v) => node && node.getAttribute(k) !== v ? (node.setAttribute(k, v), 1) : 0;
-      if (set(this.blurNode, "stdDeviation", (this.frost() * this.amount()).toFixed(2)) + set(this.capNode?.firstElementChild, "tableValues", this.capTable()) + set(this.colour, "values", this.matrix().join(" "))) this.changed();
+      if (+this.frostTo(this.frost() * this.amount()) + +this.applyColour()) this.changed();
     }
     clearTimeout(this.settleTimer);
     if (now || !this.mapKey) this.draw();
@@ -3097,7 +3307,6 @@ var Lens = class {
   /** Size the filters, and put the maps where they go: past the element by their margin. */
   place() {
     const { w, h } = this, m = this.margin, filters = [this.pre, this.main].filter((f) => !!f);
-    this.mirror?.setSize(w, h);
     for (const f of filters) setAttrs(f, { x: 0, y: 0, width: w, height: h });
     if (this.surface) for (const image2 of this.surface.images) setAttrs(image2, { x: 0, y: 0, width: w, height: h });
     if (this.key) setAttrs(this.key.image, { x: 0, y: 0, width: w, height: h });
@@ -3107,9 +3316,12 @@ var Lens = class {
     const left = Math.ceil(Math.max(m, -(r.x + rect.x)) - 1e-6), right = Math.ceil(Math.max(m, r.x + rect.x + rect.w - w) - 1e-6);
     for (const map of this.maps) for (const image2 of map.images) setAttrs(image2, { x: r.x + rect.x, y: r.y + rect.y, width: rect.w, height: rect.h });
     if (!engine().backdrop) {
-      const sigma = Math.max(this.blurNode ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
-      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, 1.5 * this.reach + 3 * sigma) - 1e-6);
+      const dpr = devicePixelRatio || 1;
+      for (const p of this.passes) if (p.image) setAttrs(p.image, { x: 0, y: 0, width: Math.ceil(w * dpr - 1e-6) / dpr, height: Math.ceil(h * dpr - 1e-6) / dpr });
+      const sigma = Math.max(this.blurNodes.length ? this.frost() : 1, this.filled() ? MAC_FILL_SIGMA : 0);
+      const g = Math.ceil(Math.max(left, right, -(r.y + rect.y), r.y + rect.y + rect.h - h, this.outsets + 3 * sigma) - 1e-6);
       setAttrs(this.main, { x: -g, y: -g, width: w + 2 * g, height: h + 2 * g });
+      this.mirror?.setSize(w, h, g);
       return;
     }
     if (this.options.bevelMode === 4) {
@@ -3163,13 +3375,15 @@ var Lens = class {
       const key = [w, h, ...radii, zR, o.bevelMode, +o.magnify, scale, mac?.amount ?? 0, mac?.height ?? 0].map((v) => Math.round(v * 400) / 400).join(":") + (this.shape ? `|${this.shape.key()}` : "") + (free ? `|${o.shape}|${o.path}|${o.pathBox}|${o.cornerRadius}` : "") + (grid ? `|${Object.values(grid).join(",")}` : "");
       if (key !== this.mapKey) {
         this.mapKey = key;
+        const exact = !!this.mirror;
         const entries = this.maps.map(() => {
-          const k = `${key}${this.gl ? "|gl" : ""}`;
+          const k = `${key}${this.gl ? "|gl" : exact ? "|exact" : ""}`;
           return mapCache.get(k) ?? remember(mapCache, k, (() => {
             const profile = free && o.shape === "path" ? roundedRect(w, h, [0, 0, 0, 0]) : sub;
             const m = tableMap(sub, { refraction: 1, bevel: zR, dome: o.bevelMode === 1, rim: o.bevelMode === 2, minify: o.bevelMode === 3, mac, magnify: o.magnify }, scale, moving ? 64 : 256, profile, grid);
             const gl = this.gl ? { pixels: { width: m.width, height: m.height, data: m.data }, tableX: m.tableX, tableY: m.tableY, bias: m.bias, rimPx: m.rimPx } : void 0;
-            return { gl, urls: gl ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c)), rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(" ") } };
+            const urls = gl || exact ? [] : [0, 1, 2].slice(0, free ? 3 : 2).map((c) => greyDataURL(m, c));
+            return { gl, urls, pixels: exact ? m : void 0, rimPx: m.rimPx, margin: m.margin, rect: m.rect, grid: m.grid, tables: { ...encodeTables(m.tableX, m.tableY, m.bias), cover: m.tableB.join(" ") } };
           })());
         });
         const maps = this.maps;
@@ -3178,11 +3392,15 @@ var Lens = class {
           this.glMap = entries[0].gl ?? null;
           entries.forEach((e, i) => {
             if (e.urls.length) maps[i].images.forEach((image2, c) => image2.setAttribute("href", e.urls[c]));
-            maps[i].tables[0].children[0].setAttribute("tableValues", e.tables.across);
-            for (const f of maps[i].tables[1].children) f.setAttribute("tableValues", e.tables.down);
+            const tables = maps[i].tables;
+            if (tables) {
+              tables[0].children[0].setAttribute("tableValues", e.tables.across);
+              for (const f of tables[1].children) f.setAttribute("tableValues", e.tables.down);
+            }
             maps[i].cover?.children[0].setAttribute("tableValues", e.tables.cover);
             maps[i].rimPx = e.rimPx;
             maps[i].zero = zeroResidual(e.tables.across);
+            maps[i].source = e.pixels ? { pixels: e.pixels, across: tableBytes(e.tables.across), down: tableBytes(e.tables.down), cover: free ? tableBytes(e.tables.cover, false) : null } : null;
           });
           this.margin = entries[0].margin;
           this.mapRect = entries[0].rect;
@@ -3321,24 +3539,120 @@ var Lens = class {
   applyStrength() {
     this.changed();
     const full = Math.max(this.bulge, 1) * this.options.refraction, k = full * this.amount() * Math.min(this.bulge, 1);
-    const shares = this.shares(full);
-    let most2 = 0;
+    const shares = this.shares(full), fringe = this.passes.length > 1;
+    let most2 = 0, outsets = 0;
+    const chromium2 = [];
     for (const { node, source, channel, map } of this.passes) {
       const { x, y } = shares[channel], share = channel === 0 ? Math.max(x, y / 2) : x;
-      if (channel !== 1 && this.fringeMaps.length) this.fringeMaps[channel / 2].setAttribute("values", downScale(share ? y / share : 1));
+      const down = channel !== 1 && fringe ? share ? y / share : 1 : 1;
+      if (channel !== 1 && this.fringeMaps.length) this.fringeMaps[channel / 2].setAttribute("values", downScale(down));
       const rim = 4 * (this.maps[map]?.rimPx ?? 0) * share, scale = +(rim * k).toFixed(3);
       const zero = this.maps[map]?.zero ?? { x: 0, y: 0 };
-      node.setAttribute("scale", String(scale));
-      const at = engine().backdrop ? (v) => +v.toFixed(3) : (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
-      source.setAttribute("dx", String(at(scale * (0.25 + zero.x))));
-      source.setAttribute("dy", String(at(scale * zero.y)));
+      const dx = +(scale * (0.25 + zero.x)).toFixed(3), dy = +(scale * zero.y).toFixed(3);
+      chromium2.push({ scale, dx, dy, down });
+      if (source) {
+        node.setAttribute("scale", String(scale));
+        const at = engine().backdrop ? (v) => v : (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+        source.setAttribute("dx", String(at(dx)));
+        source.setAttribute("dy", String(at(dy)));
+      }
       most2 = Math.max(most2, Math.abs(rim * full) / 2);
+      outsets += Math.abs(rim * full) / 4 * Math.max(1, down) + 2;
     }
+    if (this.mirror) this.bendExactly(chromium2);
     const reach = Math.ceil((most2 + 1) / 4) * 4;
-    if (reach > this.reach) {
-      this.reach = reach;
+    outsets = Math.ceil(outsets / 4) * 4;
+    if (reach > this.reach || outsets > this.outsets) {
+      this.reach = Math.max(reach, this.reach);
+      this.outsets = Math.max(outsets, this.outsets);
       this.place();
     }
+  }
+  /**
+   * Bending a copy of the page, each pass reads a map of its own, which says where each of the element's device pixels
+   * reads: where Chromium's pass reads (reads.ts). A map is worked out for the scales it's drawn for, so while they
+   * change (a tween of the strength) the last maps are read at scales changed as theirs have (now and then a pixel off),
+   * and new ones are drawn once the scales have held for SETTLE ms.
+   */
+  bendExactly(chromium2) {
+    if (!this.maps[0]?.source || !this.passes.length) return;
+    const sized = `${this.mapKey}|${this.w}|${this.h}|${devicePixelRatio || 1}`;
+    const key = `${sized}|${chromium2.map((p) => [p.scale, p.dx, p.dy, p.down].join(",")).join(";")}`;
+    if (key === this.exactKey) return;
+    this.exactKey = key;
+    clearTimeout(this.exactTimer);
+    const shown = this.exactShown, dpr = devicePixelRatio || 1;
+    if (!shown || shown.sized !== sized || shown.passes.some((p) => !p.scale)) return this.drawExactly(key, chromium2);
+    this.passes.forEach((p, i) => {
+      const k = chromium2[i].scale / (shown.passes[i].scale || 1), scale = String(+(shown.scales[i] * k / dpr).toFixed(4));
+      p.node.setAttribute("scale", scale);
+      for (const t of p.tiles) {
+        setAttrs(t.offset, { dx: -Math.round(t.dx * k) / dpr, dy: -Math.round(t.dy * k) / dpr });
+        t.node.setAttribute("scale", scale);
+      }
+    });
+    this.exactTimer = window.setTimeout(() => this.drawExactly(key, chromium2), SETTLE);
+  }
+  /**
+   * A pass's map read in its tiles (reads.ts, exactMap): each tile a displacement of its own, cut to its part of the
+   * element, of the source moved by the tile's middle shift (cut to as far as the tile reads), and the tiles merged in
+   * the pass's place. One tile about no shift is the pass's own displacement.
+   */
+  tile(p, tiles2, scale, dpr) {
+    const s = String(+(scale / dpr).toFixed(4)), result = p.node.getAttribute("result");
+    const old = p.tiles;
+    if (tiles2.length === 1 && !tiles2[0].dx && !tiles2[0].dy) {
+      if (p.merge) p.merge.replaceWith(p.node);
+      p.merge = null;
+    } else {
+      const reach = scale / 2 / dpr;
+      p.tiles = tiles2.map((t, k) => {
+        const rect = { x: t.x / dpr, y: t.y / dpr, width: t.w / dpr, height: t.h / dpr };
+        const offset = svgEl("feOffset", { in: p.node.getAttribute("in"), dx: -t.dx / dpr, dy: -t.dy / dpr, x: rect.x - reach, y: rect.y - reach, width: rect.width + 2 * reach, height: rect.height + 2 * reach, result: `${result}t${k}in` });
+        const node = svgEl("feDisplacementMap", { in: `${result}t${k}in`, in2: p.node.getAttribute("in2"), xChannelSelector: "G", yChannelSelector: "R", scale: s, ...rect, result: `${result}t${k}` });
+        return { offset, node, dx: t.dx, dy: t.dy };
+      });
+      const merge = svgEl("feMerge", { result }, ...p.tiles.map((_, k) => svgEl("feMergeNode", { in: `${result}t${k}` })));
+      (p.merge ?? p.node).replaceWith(...p.tiles.flatMap((t) => [t.offset, t.node]), merge);
+      p.merge = merge;
+    }
+    if (!p.merge) p.tiles = [];
+    for (const t of old) {
+      t.offset.remove();
+      t.node.remove();
+    }
+    p.node.setAttribute("scale", s);
+  }
+  drawExactly(key, chromium2) {
+    const source = this.maps[0]?.source;
+    if (!source) return;
+    const { w, h } = this, dpr = devicePixelRatio || 1, sized = `${this.mapKey}|${w}|${h}|${dpr}`;
+    if (this.greys?.key !== sized) {
+      const r = this.region.w ? this.region : { x: 0, y: 0, w, h }, m = this.margin;
+      const rect = this.mapRect ?? { x: -m, y: -m, w: r.w + 2 * m, h: r.h + 2 * m };
+      const greys = stretchMap(source.pixels, { x: r.x + rect.x, y: r.y + rect.y, w: rect.w, h: rect.h }, w, h, dpr, !!source.cover);
+      if (greys.cover && source.cover) for (let p = 0; p < greys.cover.length; p++) greys.cover[p] = source.cover[greys.cover[p]];
+      this.greys = { key: sized, greys };
+    }
+    const g = this.greys.greys, read = engine().read;
+    let drawn = exactCache.get(key);
+    if (!drawn) {
+      drawn = chromium2.map((p) => {
+        const made = exactMap(chromiumShifts(g, source.across, source.down, p, dpr), g.width, g.height, read, g.cover, engine().cuts);
+        return { url: toDataURL(made.pixels), scale: made.scale, tiles: made.tiles };
+      });
+      if (exactCache.size >= 16) exactCache.delete(exactCache.keys().next().value);
+      exactCache.set(key, drawn);
+    }
+    const passes = this.passes, maps = drawn;
+    void Promise.all(maps.map((d) => predecode(d.url))).then(() => {
+      if (this.exactKey !== key || this.passes !== passes) return;
+      passes.forEach((p, i) => {
+        p.image?.setAttribute("href", maps[i].url);
+        this.tile(p, maps[i].tiles, maps[i].scale, dpr);
+      });
+      this.exactShown = { sized, passes: chromium2, scales: maps.map((d) => d.scale) };
+    });
   }
   /** The key light's image for the shape, at a pixel per device pixel (it's measured in them), and where it goes. */
   drawKeyLight(field) {
@@ -3397,9 +3711,33 @@ var Lens = class {
     this.recolour();
   }
   recolour() {
-    this.colour?.setAttribute("values", this.matrix().join(" "));
-    this.capNode?.firstElementChild?.setAttribute("tableValues", this.capTable());
+    this.applyColour();
     this.changed();
+  }
+  /**
+   * The colour matrix, and the cap's table: from the luma in alpha, or bending a copy of the page from the luma's grey
+   * (its own matrix: the alpha row's, twice over, less 1). True if any changed.
+   */
+  applyColour() {
+    let changed2 = false;
+    const set = (node, k, v) => {
+      if (node && node.getAttribute(k) !== v) {
+        node.setAttribute(k, v);
+        changed2 = true;
+      }
+    };
+    const m = this.matrix();
+    if (this.luma) {
+      const row = [2 * m[15], 2 * m[16], 2 * m[17], 0, 2 * m[19] - 1].map((v) => +v.toFixed(4));
+      set(this.colour, "values", [...m.slice(0, 15), 0, 0, 0, 1, 0].join(" "));
+      set(this.luma, "values", [...row, ...row, ...row, 0, 0, 0, 1, 0].join(" "));
+      const table = this.capTable(true);
+      this.capNode?.childNodes.forEach((f) => set(f, "tableValues", table));
+    } else {
+      set(this.colour, "values", m.join(" "));
+      set(this.capNode?.firstElementChild, "tableValues", this.capTable());
+    }
+    return changed2;
   }
   bindPointer() {
     for (const f of this.off) f();

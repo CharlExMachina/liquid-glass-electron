@@ -2,8 +2,9 @@
 
 ## Sub-features
 
-- Bending, frost, colour, fringe (one bend in Safari), surface, free shapes, containers: the filter Chromium runs as a
-  backdrop filter, run as a `filter` over a copy of the page (`src/mirror.ts`).
+- Bending, frost, colour, fringe, surface, free shapes, containers: the filter Chromium runs as a backdrop filter, run
+  as a `filter` over a copy of the page (`src/mirror.ts`), each bending pass reading a map of its own that says where
+  Chromium's reads (`src/reads.ts`).
 - The copy: the body cloned into a shadow root under the glass's layer (`[data-lg-layer="mirror"]`), styled by the
   page's stylesheets, every glass hollow, frames empty, videos as canvases.
 - Kept live: DOM changes (a MutationObserver), typed values, scroll positions, canvas and video pixels, animations.
@@ -25,8 +26,15 @@ div').shadowRoot` holds the page, and that typing into the glass's form works.
 
 - Safari composites a scrollable box on its own layer, which an ancestor's SVG filter doesn't reach: the copy's
   scroll containers are `overflow: hidden` (still scrolled from script).
-- WebKit draws a filter primitive's second input from the wrong place when it comes from a displacement:
-  `engine().bentSecond` is false there, and the graph never does that.
+- Each engine stretches a map, un-premultiplies it and rounds a shift its own way (`engine().read`): a map shared
+  with Chromium reads a pixel off in most of the glass. The passes' own maps are worked out on the CPU as Chromium
+  reads its map, a byte per pixel of shift. Check it with a picture of its own coordinates under the glass.
+- Chromium magnifies an feImage with Mitchell's cubic (B = C = ⅓), not bilinearly, and draws one of a pixel per device
+  pixel as it is (`stretchMap`). Bilinear greys read Chromium's pixel in 92% of a star's glass, Mitchell's in 99.5%.
+- WebKit sizes what it filters by adding up every displacement's half scale: a filter region that reaches less far
+  past the element draws the bent glass that much up and to the left (`outsets` in `place()`).
+- Chromium's backdrop filter works from the glass's top left rounded to a whole CSS px; the filtered copy is put
+  there (`Mirror.place()`). Firefox spaces a convolution's taps a CSS px apart (`kernelUnitLength` sets device px).
 - `contain: paint` on the copy's clip moves it to whole pixels in Chromium (10 levels off at a half-pixel glass): the
   clip has `contain: size layout` only.
 - Safari's WebDriver screenshots are Display P3: convert to sRGB (`sips --matchTo '.../sRGB Profile.icc'`) before

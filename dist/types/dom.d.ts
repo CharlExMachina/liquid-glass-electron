@@ -72,17 +72,32 @@ export declare function installStyles(): void;
  * once in a filter of its own, chained before theirs; a filter reads past its region; and an image is moved by a whole
  * device pixel.
  *
- * `bentSecond`: a primitive's second input (in2) may be something bent. WebKit draws one that comes from an
- * feDisplacementMap, however far back, from the wrong place (a few hundred px off, the further from the page's top
- * left the worse); its first input is drawn right. Where it can't, the fringe is one bend, not three added up, and
- * what's added to the bent glass (a surface's clip, the key light) is reckoned from the backdrop.
+ * `read`: the whole device pixel the browser's feDisplacementMap reads for a shift of v px (measured with maps of a
+ * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
+ * WebKit toward zero after adding ½, Firefox toward zero. Outside Chromium the glass's maps are drawn for it (reads.ts).
+ *
+ * `nudge`: what an arithmetic feComposite's k4 and an feConvolveMatrix's bias get added for the browser to round
+ * their results to the nearest level, as Chromium does (measured over ramps of every level). WebKit truncates both: a
+ * hair over half a level (its sums carry float error). Firefox truncates its arithmetic too, but holds k4 to 1/128 of
+ * the range, which no nudge gets through; its convolutions round.
+ *
+ * `oddBlur`: feGaussianBlur's three boxes are all of an odd size. Chromium (Skia) and Firefox blur by boxes of d, d and
+ * d + 1 device px, d = ⌊σ·3√(2π)/4 + ½⌋; WebKit by three of d + 1 where d is even (a step blurred at σ of 1 to 10
+ * device px: to the level as these boxes have it).
+ *
+ * `cuts`: a displacement cut to a part of the element (its primitive subregion), merged with the rest, is drawn right.
+ * WebKit leaves the lower rows of such a pass transparent once a node after it reads them (the gate's fringe at 2×, cut
+ * into a top and a bottom tile: the bottom third without red), so there a pass is never cut (reads.ts, exactMap).
  *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
  */
 export interface Engine {
     backdrop: boolean;
-    bentSecond: boolean;
+    read: (v: number) => number;
+    nudge: number;
+    oddBlur: boolean;
+    cuts: boolean;
 }
 export declare function engine(): Engine;
 /** globalThis.LIQUID_GLASS_FALLBACK = true: glass that doesn't bend, only its frost, colour, light and shadow. */
