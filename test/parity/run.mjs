@@ -151,7 +151,8 @@ async function shoot(session, c, flags) {
   const n = ++loads;
   await session.navigate(`${page}?case=${c.name}&n=${n}${flags}`);
   // (a page between documents can't be evaluated: asked again)
-  const ready = await until(`${c.name} drawn in ${session.name}`, () => value(session, `window.ready?.n === ${n} ? window.ready : null`).catch(() => null));
+  const ready = await until(`${c.name} drawn in ${session.name}`, () => value(session, `window.ready?.n === ${n} ? window.ready : null`).catch(() => null))
+    .catch(async (e) => Promise.reject(new Error(`${e.message} (the page got to: ${await value(session, 'window.stage').catch(() => 'nothing it could say')})`)));
   if (ready.error) throw new Error(`${c.name}: the page failed: ${ready.error}`);
   const shot = await session.screenshot(), d = session.dpr, [vw, vh] = ready.viewport;
   if (ready.dpr !== d || shot.width !== Math.round(vw * d) || shot.height !== Math.round(vh * d)) {

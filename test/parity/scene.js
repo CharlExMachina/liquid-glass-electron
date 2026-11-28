@@ -78,9 +78,14 @@ function overlay() {
   return el;
 }
 
+// how far the page got (with its load's number), for the runner to say where it stopped if it never finishes
+const stage = (name) => (window.stage = `load ${n}: ${name}`);
+
 async function show() {
   if (!c) throw new Error(`no case named ${q.get('case')}`);
+  stage('document.fonts.ready');
   await document.fonts.ready;
+  stage("the photo's decode()");
   await document.querySelector('#scene img').decode();
   const [x, y, w, h] = c.box;
   const el = c.overlay ? overlay() : Object.assign(document.createElement('div'), { className: 'glass' });
@@ -89,14 +94,18 @@ async function show() {
   if (q.has('glass')) {
     // the same environment in every browser: light or dark as the case says, a focused window, sRGB
     setEnvironment({ dark: !!c.dark, wideGamut: false, appearance: 'clear', reduceTransparency: false, increaseContrast: false, reduceMotion: true, active: true });
+    stage('glass()');
     const handle = glass(el, c.surface ? { ...c.options, surface: surfaceImages(w, h) } : c.options);
+    stage('handle.drawn()');
     await handle.drawn();
     if (q.has('wrong')) {
       handle.set({ refraction: handle.options.refraction * 1.5 });
+      stage('handle.drawn() after the wrong refraction');
       await handle.drawn();
     }
   }
   // a surface's images load on their own
+  stage('animation frames');
   await frames(3);
   await sleep(250);
   await frames(2);
