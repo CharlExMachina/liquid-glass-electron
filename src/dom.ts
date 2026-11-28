@@ -209,6 +209,11 @@ export function installStyles() {
  * byte per device pixel at many scales, the reads a picture of its own coordinates shows): Chromium the nearest,
  * WebKit toward zero after adding ½, Firefox toward zero. Outside Chromium the glass's maps are drawn for it (reads.ts).
  *
+ * `nudge`: what an arithmetic feComposite's k4 and an feConvolveMatrix's bias get added for the browser to round
+ * their results to the nearest level, as Chromium does (measured over ramps of every level). WebKit truncates both: a
+ * hair over half a level (its sums carry float error). Firefox truncates its arithmetic too, but holds k4 to 1/128 of
+ * the range, which no nudge gets through; its convolutions round.
+ *
  * globalThis.LIQUID_GLASS_MIRROR = true, set before the first glass, draws Chromium's glass as other browsers do (to
  * test them against it).
  */
@@ -216,6 +221,7 @@ export interface Engine {
   backdrop: boolean;
   stash: boolean;
   read: (v: number) => number;
+  nudge: number;
 }
 
 let detected: Engine | null = null;
@@ -224,8 +230,9 @@ export function engine(): Engine {
   if (detected) return detected;
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent, isChromium = chromium();
   const backdrop = isChromium && !(globalThis as { LIQUID_GLASS_MIRROR?: boolean }).LIQUID_GLASS_MIRROR;
-  const read = isChromium ? (v: number) => Math.floor(v + 0.5) : /AppleWebKit\//.test(ua) ? (v: number) => Math.trunc(v + 0.5) : Math.trunc;
-  return (detected = { backdrop, stash: backdrop, read });
+  const webkit = !isChromium && /AppleWebKit\//.test(ua);
+  const read = isChromium ? (v: number) => Math.floor(v + 0.5) : webkit ? (v: number) => Math.trunc(v + 0.5) : Math.trunc;
+  return (detected = { backdrop, stash: backdrop, read, nudge: webkit ? 0.502 / 255 : 0 });
 }
 
 function chromium(): boolean {

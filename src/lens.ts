@@ -519,8 +519,10 @@ export class Lens {
       const url = this.options.surface?.[i] ?? '';
       if (image.getAttribute('href') !== url) image.setAttribute('href', url);
     });
-    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4) });
-    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: +(-s / 2).toFixed(4) });
+    // (k4 nudged where a browser truncates: dom.ts, engine)
+    const nudge = engine().nudge;
+    setAttrs(n.gain, { k1: +s.toFixed(4), k2: +(1 - s).toFixed(4), ...(nudge ? { k4: +nudge.toFixed(6) } : {}) });
+    setAttrs(n.offset, { k2: 1, k3: +s.toFixed(4), k4: nudge ? +(-s / 2 + nudge).toFixed(6) : +(-s / 2).toFixed(4) });
   }
 
   /** Whether there's macOS's key light. */
@@ -628,6 +630,9 @@ export class Lens {
     }
     if (mirrored) this.mirror ??= new Mirror(this.el);
     const sigma = this.frost();
+    // (where a browser truncates what a convolution or an arithmetic composite works out, it's nudged to round as
+    // Chromium does: dom.ts, engine)
+    const rounded = (k: 'k4' | 'bias') => (engine().nudge ? { [k]: +engine().nudge.toFixed(6) } : {});
 
     if (!this.bends) {
       // No bending: the frost and colour as CSS functions.
@@ -674,7 +679,7 @@ export class Lens {
       // change by 16/255 at most. (Firefox spaces a kernel's taps a CSS px apart, Chromium and WebKit a device pixel:
       // bending a copy of the page, they're set a device pixel apart, which WebKit ignores.)
       const unit: Record<string, number> = mirrored ? { kernelUnitLength: +(1 / (devicePixelRatio || 1)).toFixed(4) } : {};
-      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), ...unit, edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
+      first.append(svgEl('feConvolveMatrix', { in: src, ...smoothKernel(pointSmoothing()), ...unit, ...rounded('bias'), edgeMode: 'none', preserveAlpha: 'true', result: 'smooth' }));
       src = 'smooth';
     }
     if (o.distortion > 0) {
@@ -767,7 +772,7 @@ export class Lens {
     if (mirrored && this.isFree()) second.append(svgEl('feColorMatrix', { in: this.passes[0].image!.getAttribute('result')!, type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0', result: 'map0_cover' }));
     if (o.opacity < 1) {
       // less glass: a mix with the (smoothed, coloured) backdrop
-      this.mixNode = svgEl('feComposite', { in: 'bent', in2: src, operator: 'arithmetic', k2: o.opacity, k3: 1 - o.opacity, result: 'mixed' });
+      this.mixNode = svgEl('feComposite', { in: 'bent', in2: src, operator: 'arithmetic', k2: o.opacity, k3: 1 - o.opacity, ...rounded('k4'), result: 'mixed' });
       second.append(this.mixNode);
     }
     let out = this.mixNode ? 'mixed' : 'bent';
@@ -791,7 +796,7 @@ export class Lens {
       const image = svgEl('feImage', { preserveAspectRatio: 'none', x: 0, y: 0, width: 1, height: 1, result: 'keylight' });
       const table = svgEl('feComponentTransfer', { in: out, result: 'keyd' },
         ...(['feFuncR', 'feFuncG', 'feFuncB'] as const).map((f) => svgEl(f, { type: 'table', tableValues: this.keyTable().join(' ') })));
-      second.append(image, table, svgEl('feComposite', { in: 'keyd', in2: 'keylight', operator: 'arithmetic', k1: 1, result: 'keym' }),
+      second.append(image, table, svgEl('feComposite', { in: 'keyd', in2: 'keylight', operator: 'arithmetic', k1: 1, ...rounded('k4'), result: 'keym' }),
         svgEl('feComposite', { in: out, in2: 'keym', operator: 'arithmetic', k2: 1, k3: 1, result: 'keyed' }));
       this.key = { image, table };
       out = 'keyed';
