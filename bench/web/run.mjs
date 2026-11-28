@@ -3,7 +3,7 @@
 //
 //   pnpm bench:web                          Chrome, Safari and Firefox, every mode each has
 //   pnpm bench:web safari,firefox           these browsers
-//   pnpm bench:web chrome shader,none       these modes (page.js: glass, shader, blur, none)
+//   pnpm bench:web chrome glass,none        these modes (page.js: glass, none)
 //   pnpm bench:web safari glass idle,move   these scenes
 //
 // Each browser is opened in a window of its own, in front (a window behind others isn't drawn), with a profile of its
@@ -18,8 +18,8 @@ const ROOT = resolve(import.meta.dirname, '../..');
 const [browsersArg, modesArg, scenesArg] = process.argv.slice(2);
 const browsers = (browsersArg ?? 'chrome,safari,firefox').split(',');
 const SCENES = (scenesArg ?? 'idle,content,move,scroll,n10,n30,video').split(',');
-// Chromium bends with its compositor (glass) or, to compare, the shader; the others with the shader, or blur without a source
-const MODES = { chrome: ['none', 'glass', 'shader'], safari: ['none', 'blur', 'glass'], firefox: ['none', 'blur', 'glass'] };
+// Chromium bends with its compositor; the others run the glass's filter over a live copy of the page (src/mirror.ts)
+const MODES = { chrome: ['none', 'glass'], safari: ['none', 'glass'], firefox: ['none', 'glass'] };
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.png': 'image/png', '.webm': 'video/webm' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -59,7 +59,7 @@ const server = createServer((req, res) => {
           const row = { ...m, cpu: +(((cpu(current.sel) - current.start.cpu) / wall) * 100).toFixed(1) };
           delete row.phase;
           results.push(row);
-          console.log(`${m.browser.padEnd(8)} ${m.mode.padEnd(7)} ${m.scene.padEnd(8)} cpu ${String(row.cpu).padStart(6)}%  ${m.fps ? `${m.fps} fps, p95 ${m.p95} ms` : 'no frames asked for'}${m.mode === 'glass' || m.mode === 'shader' ? `  (${m.shader ? 'shader' : 'compositor'})` : ''}`);
+          console.log(`${m.browser.padEnd(8)} ${m.mode.padEnd(7)} ${m.scene.padEnd(8)} cpu ${String(row.cpu).padStart(6)}%  ${m.fps ? `${m.fps} fps, p95 ${m.p95} ms` : 'no frames asked for'}${m.mode === 'glass' ? `  (${m.mirror ? 'a copy of the page' : 'compositor'})` : ''}`);
         }
       }
       if (current && url.pathname === '/done') current.done();

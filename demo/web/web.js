@@ -1,19 +1,16 @@
 // The glass in any browser: Chromium's compositor bends whatever is behind it, and Safari and Firefox run the same
-// filter over a live copy of the page (src/mirror.ts). The picture each glass names (backdropSource) is for the
-// WebGL shader, which runs only with globalThis.LIQUID_GLASS_WEBGL = true.
-import { autoGlass, glassOf, setEnvironment } from '../../dist/liquid-glass.js';
+// filter over a live copy of the page (src/mirror.ts). Nothing in the page is named or set up for it.
+import { autoGlass, setEnvironment } from '../../dist/liquid-glass.js';
 
 const $ = (id) => document.getElementById(id);
 const photo = $('photo'), film = $('film');
 let source = photo;
 setEnvironment({ dark: true });
 document.documentElement.dataset.glassTheme = 'dark';
-autoGlass('[data-glass]', { backdropSource: source });
+autoGlass('[data-glass]');
 
-const glasses = () => [...document.querySelectorAll('[data-glass]')].map((el) => glassOf(el)).filter(Boolean);
-const shader = () => !!document.querySelector('canvas[data-lg-layer="backdrop"]');
 const mirror = () => !!document.querySelector('[data-lg-layer="mirror"]');
-const say = () => { $('how').textContent = shader() ? 'bent by a shader, over the named picture' : mirror() ? 'bent from a live copy of the page' : 'bent by the compositor'; };
+const say = () => { $('how').textContent = mirror() ? 'bent from a live copy of the page' : 'bent by the compositor'; };
 requestAnimationFrame(() => requestAnimationFrame(say));
 
 $('source').onclick = async () => {
@@ -23,7 +20,6 @@ $('source').onclick = async () => {
   photo.hidden = video;
   if (video) await film.play().catch(() => {});
   else film.pause();
-  for (const g of glasses()) g.set({ backdropSource: source });
   $('source').textContent = video ? 'Photo' : 'Video';
 };
 $('variant').onclick = () => {

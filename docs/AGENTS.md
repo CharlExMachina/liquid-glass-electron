@@ -92,10 +92,9 @@ Options can also come from data attributes (`data-glass-refraction="0.4"`, `data
 
 ## Websites: Safari and Firefox
 
-Nothing in this section is needed any more: in Safari and Firefox the glass bends a live copy of the page behind it,
-whatever the page is. What follows is the WebGL2 shader those browsers used before, over one picture the page names
-(`backdropSource`); it runs now only with `globalThis.LIQUID_GLASS_WEBGL = true`, and goes in a later release. Start
-from `demo/web/minimal.html` in the repository (one file, about 50 lines;
+Nothing special is needed: in Safari and Firefox each glass runs the same SVG filter over a live copy of the page
+behind it (`src/mirror.ts`), so it bends whatever the page is. Start from `demo/web/minimal.html` in the repository
+(one file, about 50 lines;
 https://github.com/CharlExMachina/liquid-glass-electron/blob/main/demo/web/minimal.html), or this:
 
 ```html
@@ -104,38 +103,25 @@ https://github.com/CharlExMachina/liquid-glass-electron/blob/main/demo/web/minim
 <div class="card" data-glass="regular">…</div>
 <script type="module">
   import { autoGlass } from './liquid-glass.js';     // dist/liquid-glass.js, copied next to the page: one file, no imports
-  autoGlass('[data-glass]', { backdropSource: '#backdrop' });
+  autoGlass('[data-glass]');
 </script>
 ```
 
 (`dist/liquid-glass.iife.js` is the same as a classic script, `window.LiquidGlass`; the `.min.js` of either is the
-same, smaller. With a bundler: `import { autoGlass } from 'liquid-glass-electron'`. Per element instead:
-`data-glass-backdrop-source="#backdrop"`.)
+same, smaller. With a bundler: `import { autoGlass } from 'liquid-glass-electron'`.)
 
-1. **The source is an `<img>`, `<video>` or `<canvas>`**, or a selector for one. A CSS `background-image` can't be
-   named: draw the picture as an `<img>` with `object-fit: cover` (`object-fit` and `object-position` are followed).
-   Anything else named gets the plain blur, and a warning in the console that says why.
-2. **Keep the picture under the glass wherever the glass goes.** Where the glass leaves the picture it stops bending:
-   past the picture's edge it's the plain blur glass has without a source (frost and colour, nothing bent), and the
-   bent picture fades into that at the edge. A fixed or sticky bar over a page that scrolls past its hero is the usual
-   way to get there: make the picture `position: fixed` and as large as the window, as above. Over sections laid on
-   the picture, the glass still bends the picture, not the sections (rule 3), so keep them translucent enough that
-   this reads.
-3. **Only the picture is seen through the glass** there: in Safari and Firefox, text and elements between the picture
-   and the glass don't show through it (in Chromium they do, bent). Put text on the glass, not under it.
-4. **A selector is looked up again whenever the document changes**, so the picture may come after `glass()` (a
-   framework that renders it later), be replaced by another element the selector matches, or get another `src`: the
-   glass follows. Until something matches, the glass is the plain blur. Serve the page over http(s): Chrome loads no
-   ES module from `file://`.
-5. **Same origin**, or served with CORS headers and `crossorigin="anonymous"` on the element; otherwise the plain blur
-   (and a warning). It's tried again when the element's `src` or `crossorigin` changes, or another source is set.
-6. **What the shader doesn't do:** `container()` (falls back to the blur), glass inside glass sees only the picture,
-   `distortion`, `backdrop`, rotation. Groups don't apply and aren't needed.
-7. **Check it:** in Firefox or Safari each glass element has a `canvas[data-lg-layer="backdrop"]` child, drawn. No canvas
-   means the plain blur (no source, not an image/video/canvas, another origin without CORS, no WebGL2). A canvas with
-   a `backdrop-filter` of its own is glass that reaches past its picture (rule 2).
-   `globalThis.LIQUID_GLASS_WEBGL = true` before the first `glass()` draws with the shader in Chrome or Electron too,
-   to see it there.
+1. **Serve the page over http(s).** Chrome loads no ES module from `file://`.
+2. **The copy is inert.** It's a clone of the body in a shadow root, hidden from assistive technology, with its own
+   ids and form state; the page's selectors and scripts never see it. Frames are copied empty and media without what
+   plays, so a copy never loads or runs anything. The glass's own content takes the pointer and the keyboard as
+   before.
+3. **Glass inside glass sees the page there, not the outer glass**, and elements painted over the glass are in its
+   copy too. Rotated glass is bent as if it weren't (scales and translations are followed).
+4. **It costs the copy's own style, layout and paint, once per glass**: cheap for a bar or a card, more for many
+   glass elements over a big page.
+5. **Check it:** in Firefox or Safari each glass element has a `[data-lg-layer="mirror"]` child. In Chromium there is
+   none: the compositor bends the page directly. `globalThis.LIQUID_GLASS_MIRROR = true` before the first `glass()`
+   makes Chromium draw the copy too, to see it there.
 
 ## Rules for groups (glassGroup)
 
@@ -168,7 +154,6 @@ Glass is drawn by the compositor, so check it visually: capture the window (`web
 frames (`webContents.beginFrameSubscription`), as `demo/main.mjs --shot` and `--record` do, and look at the in-between
 frames of animations.
 
-In Safari and Firefox the glass is a canvas inside the element (`canvas[data-lg-layer="backdrop"]`), which a page can
-read back (`toDataURL()`): `pnpm test:web` does, against Chromium's own drawing of the same case. No such canvas means
-the glass fell back to the blur (no usable `backdropSource`; the console says which, if the page named one that
-can't be used).
+In Safari and Firefox the glass is a filter over a copy of the page (`[data-lg-layer="mirror"]` inside the element),
+which a page can't read back either: `pnpm test:parity` captures all three browsers through their own drivers and
+holds Safari's and Firefox's glass to Chrome's.
