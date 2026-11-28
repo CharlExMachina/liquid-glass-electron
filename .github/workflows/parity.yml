@@ -31,6 +31,9 @@ jobs:
         run: |
           [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] || brew install --cask google-chrome
           [ -x /Applications/Firefox.app/Contents/MacOS/firefox ] || brew install --cask firefox
+          # LaunchServices opens Firefox (the gate captures its window); a quarantined app waits on Gatekeeper first
+          xattr -l /Applications/Firefox.app
+          sudo xattr -dr com.apple.quarantine /Applications/Firefox.app
           sudo safaridriver --enable
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
           /Applications/Firefox.app/Contents/MacOS/firefox --version

@@ -157,6 +157,9 @@ async function shoot(session, c, flags) {
   if (ready.dpr !== d || shot.width !== Math.round(vw * d) || shot.height !== Math.round(vh * d)) {
     throw new Error(`${session.name}'s screenshot is ${shot.width} × ${shot.height}, not its ${vw} × ${vh} viewport at ${d}× (the page says ${ready.dpr}×)`);
   }
+  // the scene has no flat colour across the whole viewport: a screenshot that does is a window the browser didn't paint
+  const px = shot.data.subarray(0, 4);
+  if (shot.data.every((v, i) => v === px[i % 4])) throw new Error(`${session.name}'s screenshot is one flat colour (${[...px.subarray(0, 3)]}): it didn't paint its window`);
   const [x, y, w, h] = clipOf(c.box).map((v) => Math.round(v * d));
   return { image: crop(shot, x, y, w, h), ready };
 }

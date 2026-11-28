@@ -153,9 +153,9 @@ async function firefox({ width, height }) {
   // page again without its backdrop filters (Firefox 160), which isn't what Firefox shows. Started by LaunchServices,
   // in the background: Firefox started as a child of this process can't find its profile on a Mac
   try {
-    execFileSync('open', ['-g', '-na', bin, '--args', '-profile', dir, '--remote-debugging-port', String(port), '--no-remote'], { stdio: 'pipe', timeout: TOOL_MS });
+    execFileSync('open', ['-g', '-na', bin, '--args', '-profile', dir, '--remote-debugging-port', String(port), '--no-remote'], { stdio: 'pipe', timeout: 4 * TOOL_MS });
   } catch (e) {
-    throw new Error(`LaunchServices couldn't open ${bin}: ${e.code === 'ETIMEDOUT' ? `no answer within ${TOOL_MS / 1000} s (a dialog waiting?)` : e.stderr}`);
+    throw new Error(`LaunchServices couldn't open ${bin}: ${e.code === 'ETIMEDOUT' ? `no answer within ${(4 * TOOL_MS) / 1000} s (a first launch's verification, or a dialog, waiting?)` : e.stderr}`);
   }
   const bidi = await until('WebDriver BiDi from Firefox', () => connect(`ws://127.0.0.1:${port}/session`).catch(() => null));
   const { capabilities } = await bidi.send('session.new', { capabilities: {} });
@@ -241,17 +241,22 @@ async function safari({ width, height }) {
     await close();
     throw new Error(`Safari's viewport is ${w} × ${h}, smaller than the ${width} × ${height} the scene needs (is the screen that small?)`);
   }
+  // Safari's window in front, with the focus: Set Window Rect can leave another app with it, and then Safari delivers
+  // no input (a real click would focus the window it lands in; Safari's simulated one doesn't)
   const handle = await call('GET', `${s}/window`);
+  const front = () => call('POST', `${s}/window`, { handle });
+  await front();
   return {
     name: 'safari', version: `Safari/${created.capabilities.browserVersion}`, dpr,
     navigate: (url) => call('POST', `${s}/url`, { url }),
     evaluate,
     // (in the display's colour space: Display P3 on a P3 display)
-    screenshot: async () => toSrgb(decodePng(Buffer.from(await call('GET', `${s}/screenshot`), 'base64'))),
+    async screenshot() {
+      await front();
+      return toSrgb(decodePng(Buffer.from(await call('GET', `${s}/screenshot`), 'base64')));
+    },
     async click(x, y) {
-      // a click focuses the window it lands in. Safari's simulated one doesn't, and while another app has the focus
-      // (as after Set Window Rect then), Safari delivers no input at all: switching to its own window gives it back
-      await call('POST', `${s}/window`, { handle });
+      await front();
       await call('POST', `${s}/actions`, { actions: [press(x, y)] });
     },
     type: (text) => call('POST', `${s}/actions`, { actions: [keys(text)] }),
