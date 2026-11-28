@@ -18,24 +18,12 @@ export declare function greyDataURL(p: Pixels, channel: number): string;
  * as a grey; together they're `out`, read by a displacement with xChannelSelector A, yChannelSelector R, a scale of 4 ×
  * the largest shift, and its source moved right by a quarter of the scale. A free shape's coverage (`raw`_2, a grey
  * too) goes through its own table into `out`_cover.
- *
- * `stash`: the map is stashed beside the element in this filter's output for the next filter to read (stashNodes),
- * which carries neither alpha (merged over the backdrop, it's lost) nor colour (it's converted on the way): each
- * channel is left as an opaque grey of its own, `out`_0, `out`_1 (and `out`_2), each where its image is.
  */
-export declare function mapNodes(raw: string, out: string, channels: 2 | 3, stash?: boolean): {
+export declare function mapNodes(raw: string, out: string, channels: 2 | 3): {
     images: SVGFEImageElement[];
-    nodes: Element[];
+    nodes: (Element | SVGFEComponentTransferElement | SVGFEImageElement)[];
     tables: [SVGFEComponentTransferElement, SVGFEComponentTransferElement];
     cover: SVGFEComponentTransferElement | null;
-};
-/**
- * A stashed map (mapNodes with `stash`), read back from beside the element in the next filter: each channel moved
- * into place (`shifts`, whose dx the caller sets) and joined into what a displacement reads.
- */
-export declare function stashNodes(out: string, channels: 2 | 3): {
-    shifts: SVGFEOffsetElement[];
-    nodes: (Element | SVGFEOffsetElement)[];
 };
 /**
  * A map's tables (maps.ts: 0..1 for −largest..+largest shift, `bias` added against Chromium's truncation) for the
