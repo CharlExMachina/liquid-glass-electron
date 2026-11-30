@@ -182,7 +182,7 @@ async function shoot(session, c, flags = '') {
 
 // Safari and Firefox must be themselves, not a Chromium, and their glass the one drawn outside Chromium: the filter
 // over a copy of the page (src/mirror.ts), shown under the glass. A case that isn't fails
-const ENGINES = { safari: /AppleWebKit\/.*Version\/[\d.]+.*Safari\//, firefox: /Gecko\/.*Firefox\// };
+const ENGINES = { safari: /AppleWebKit\/.*Version\/[\d.]+.*Safari\//, webkit: /AppleWebKit\//, firefox: /Gecko\/.*Firefox\// };
 function isEngine(name, c, ready) {
   if (!ENGINES[name]) return;
   if (/Chrome\/|Chromium\/|HeadlessChrome/.test(ready.ua) || !ENGINES[name].test(ready.ua)) throw new Error(`${c.name}: ${name}'s page says its browser is ${ready.ua}`);

@@ -12,7 +12,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { crop, decodePng, toSrgb } from './png.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -290,4 +291,53 @@ async function safari({ width, height }) {
   };
 }
 
-export const BROWSERS = { chrome, firefox, safari };
+/**
+ * WebKit as Playwright builds it (not Safari): on a Mac Apple's port, on Linux the GTK/WPE one. PLAYWRIGHT names the
+ * playwright package's directory (else `playwright` is imported), with its WebKit installed (`playwright install
+ * webkit`). WEBKIT_CAPTURE: `window` (headed, the window server's picture of its window, as Safari's and Firefox's:
+ * on a Mac only) or `page` (headless, Playwright's screenshot); by default `window` on a Mac, `page` elsewhere.
+ */
+async function webkit({ width, height, dpr }) {
+  const capture = process.env.WEBKIT_CAPTURE ?? (process.platform === 'darwin' ? 'window' : 'page');
+  if (!['window', 'page'].includes(capture)) throw new Error(`WEBKIT_CAPTURE is ${capture}, not window or page`);
+  if (capture === 'window' && process.platform !== 'darwin') throw new Error('WEBKIT_CAPTURE=window is for a Mac (the window server)');
+  const from = process.env.PLAYWRIGHT;
+  let pw, pwVersion = '?';
+  try {
+    pw = await import(from ? pathToFileURL(join(from, 'index.mjs')).href : 'playwright');
+    if (from) pwVersion = JSON.parse(readFileSync(join(from, 'package.json'), 'utf8')).version;
+  } catch (e) {
+    throw new Error(`Playwright can't be loaded (PLAYWRIGHT names the playwright package's directory; install it with npm install --prefix <dir> playwright, then <dir>/node_modules/.bin/playwright install webkit): ${e.message}`);
+  }
+  const headless = capture === 'page';
+  let browser;
+  try {
+    browser = await pw.webkit.launch({ headless });
+  } catch (e) {
+    throw new Error(`Playwright's WebKit couldn't be started: ${e.message.split('\n')[0]}`);
+  }
+  // headless, at the device pixel ratio asked for (1 when none is); headed, at its display's, as Safari and Firefox
+  const page = await (await browser.newContext({ viewport: { width, height }, ...(headless ? { deviceScaleFactor: dpr ?? 1 } : {}) })).newPage();
+  const evaluate = (expression) => page.evaluate(expression);
+  const dir = mkdtempSync(join(tmpdir(), 'parity-webkit-'));
+  const port = process.platform === 'darwin' ? "Apple's port" : 'GTK/WPE port';
+  // the window's owner: a process of Playwright's WebKit build (its directory is in every one's path)
+  const build = dirname(pw.webkit.executablePath());
+  return {
+    name: 'webkit', version: `PlaywrightWebKit/${browser.version()} (Playwright ${pwVersion}, ${port}, ${capture === 'window' ? 'window server capture' : 'Playwright screenshot'})`,
+    dpr: Number(await evaluate('String(devicePixelRatio)')),
+    navigate: (url) => page.goto(url),
+    evaluate,
+    screenshot: async () => (capture === 'window'
+      ? windowShot('WebKit', pids(build), evaluate, '[screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight]', join(dir, 'shot.png'))
+      : toSrgb(decodePng(await page.screenshot()))),
+    click: (x, y) => page.mouse.click(x, y),
+    type: (text) => page.keyboard.type(text),
+    async close() {
+      await browser.close().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+export const BROWSERS = { chrome, firefox, safari, webkit };

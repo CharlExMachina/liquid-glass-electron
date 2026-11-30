@@ -174,3 +174,62 @@ jobs:
         with:
           name: safari-gpu-canary
           path: test/parity/out/
+
+  # TEMPORARY (removed before merge): Playwright's WebKit against Chrome on three cases, captured two ways, on the
+  # Apple Silicon runner and on Linux, to choose the gate's WebKit (#19). Never red
+  webkit-spike:
+    name: webkit spike ${{ matrix.os }} ${{ matrix.capture }} (temporary)
+    needs: changes
+    if: ${{ always() && needs.changes.outputs.glass != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, capture: window }
+          - { os: macos-26, capture: page }
+          - { os: ubuntu-24.04, capture: page }
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - run: uname -m; [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" = arm64 ]
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Chrome, and Playwright's WebKit outside the project
+        run: |
+          if [ "$(uname -s)" = Darwin ]; then
+            url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+              | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')).channels.Stable.downloads.chrome; console.log(d.find((x) => x.platform === 'mac-arm64').url)")
+            curl -fsSL "$url" -o "$RUNNER_TEMP/chrome.zip"
+            unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+            echo "CHROME_PATH=$RUNNER_TEMP/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" >> "$GITHUB_ENV"
+          else
+            echo "CHROME_PATH=/usr/bin/google-chrome" >> "$GITHUB_ENV"
+          fi
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.65.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install ${{ runner.os == 'Linux' && '--with-deps' || '' }} webkit
+          echo "PLAYWRIGHT=$RUNNER_TEMP/pw/node_modules/playwright" >> "$GITHUB_ENV"
+      - name: WebKit against Chrome, and the self-check
+        env:
+          CI: ''
+          WEBKIT_CAPTURE: ${{ matrix.capture }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/spike"
+          for mode in "" --self-check; do
+            node test/parity/run.mjs --browsers=chrome,webkit --case=bevel1,regular,overlay $mode
+            echo "exit $?"
+          done
+          { echo "## WebKit spike: ${{ matrix.os }}, ${{ matrix.capture }}"; cat test/parity/out/summary.md; cat test/parity/out/self-check/summary.md; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          exit 0
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-spike-${{ matrix.os }}-${{ matrix.capture }}
+          path: test/parity/out/
