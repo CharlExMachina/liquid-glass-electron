@@ -5,7 +5,7 @@
 // device pixel ratio), for Chrome's glass over it: the ideal. &filtered=1: the dashboard drawn through an SVG filter
 // that changes nothing, as the glass outside Chromium sees it (Safari draws images in a filter unlike on the page),
 // for the picture the ideal is drawn over. &n: the runner's number for this load, given back in
-// window.ready when the page is done.
+// window.ready when the page is done, with the browser's user agent and the copies of the page drawn under glass.
 import { glass, setEnvironment } from '../../dist/liquid-glass.js';
 import { CASES, SCENE, clipOf } from './cases.js';
 
@@ -142,7 +142,10 @@ async function show() {
   await frames(3);
   await sleep(250);
   await frames(2);
-  const out = { n, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio };
+  // which browser drew it, and how many copies of the page are drawn under glass (src/mirror.ts: only outside
+  // Chromium), for the runner to check that Safari's and Firefox's glass is the one outside Chromium draws
+  const mirrors = [...document.querySelectorAll('[data-lg-layer="mirror"]')].filter((m) => getComputedStyle(m).display !== 'none').length;
+  const out = { n, viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, ua: navigator.userAgent, mirrors };
   if (q.has('mask')) out.mask = maskOf(el);
   return out;
 }

@@ -202,6 +202,24 @@ async function firefox({ width, height }) {
   };
 }
 
+// Safari's GPU drawing, as its preferences say: these keys, all NO, turn it off (on GitHub's runners the gate does,
+// .github/workflows/parity.yml). Said in its version, so summary.md says how Safari drew
+const GPU_KEYS = [
+  ...['UseGPUProcessForDOMRenderingEnabled', 'UseGPUProcessForCanvasRenderingEnabled', 'AcceleratedDrawingEnabled', 'CanvasUsesAcceleratedDrawing']
+    .flatMap((k) => ['WebKitDebug', 'WebKit', 'WebKitExperimental'].map((p) => p + k)),
+  'com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled',
+];
+function safariDrawing() {
+  let prefs;
+  try {
+    prefs = execFileSync('defaults', ['read', 'com.apple.Safari'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: TOOL_MS });
+  } catch {
+    return "GPU drawing unknown: Safari's preferences can't be read";
+  }
+  const off = GPU_KEYS.filter((k) => new RegExp(`^\\s*"?${k.replaceAll('.', '\\.')}"?\\s*=\\s*0;`, 'm').test(prefs)).length;
+  return off === GPU_KEYS.length ? 'GPU drawing off' : off ? `GPU drawing partly off, ${off} of ${GPU_KEYS.length} keys` : 'GPU drawing on';
+}
+
 async function safari({ width, height }) {
   const port = await freePort();
   const child = spawn('safaridriver', ['-p', String(port)], { stdio: 'ignore' });
@@ -251,7 +269,7 @@ async function safari({ width, height }) {
   const front = () => call('POST', `${s}/window`, { handle });
   await front();
   return {
-    name: 'safari', version: `Safari/${created.capabilities.browserVersion}`, dpr,
+    name: 'safari', version: `Safari/${created.capabilities.browserVersion} (${safariDrawing()})`, dpr,
     navigate: (url) => call('POST', `${s}/url`, { url }),
     evaluate,
     // From the window server: on the GitHub runner, WebDriver's Take Screenshot came back white over a page that was

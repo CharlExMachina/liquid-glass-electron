@@ -41,11 +41,22 @@ jobs:
     name: parity
     needs: changes
     if: ${{ always() && needs.changes.outputs.glass != 'false' }}
-    # Intel: on GitHub's Apple Silicon runners (macos-latest) Safari composites flat colours but rasterizes no text,
-    # gradient or image, so the gate couldn't see Safari's glass there. Here all three browsers draw the page
-    runs-on: macos-15-intel
+    # Apple Silicon, pinned (a new macOS image is a pull request of its own), and never Intel: GitHub's x86_64 macOS
+    # runners have an announced end (August 2027, actions/runner-images#13045) and an older Safari (#19). On these
+    # runners Safari with its GPU drawing composites flat colours but rasterizes no text, gradient or image, so the
+    # step "Safari's GPU drawing off" below has it draw in software, which does draw the page. The cost: the gate sees
+    # the Safari users run, the current one, drawing on the CPU rather than the GPU, so a fault only Safari's GPU
+    # drawing has gets past it, and how far the two draw apart is still to be measured on a Mac (README, Tests). The
+    # canary job below shows whether Safari's GPU drawing draws on the runner yet
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
+      - name: An Apple Silicon Mac
+        run: |
+          uname -m
+          sw_vers
+          echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+          [ "$(uname -m)" = arm64 ] || { echo "::error::the parity gate runs on Apple Silicon only, not $(uname -m)"; exit 1; }
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -73,6 +84,26 @@ jobs:
           sudo safaridriver --enable
           /Applications/Firefox.app/Contents/MacOS/firefox --version
           defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+      # Safari's preferences, as the experiment of #13 that measured this route wrote them (branch history at 3a33e21:
+      # floors 0.01 to 5.5 on macos-latest, against 11.9 to 181 with them unset), with Safari quit so it reads them.
+      # Read back: a key that didn't take fails here, and test/parity says in summary.md how Safari drew
+      - name: Safari's GPU drawing off
+        run: |
+          for k in UseGPUProcessForDOMRenderingEnabled UseGPUProcessForCanvasRenderingEnabled AcceleratedDrawingEnabled CanvasUsesAcceleratedDrawing; do
+            for p in WebKitDebug WebKit WebKitExperimental; do defaults write com.apple.Safari "$p$k" -bool NO; done
+          done
+          defaults write com.apple.Safari com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled -bool NO
+          pkill -f "MacOS/Safari" || true
+          for k in UseGPUProcessForDOMRenderingEnabled UseGPUProcessForCanvasRenderingEnabled AcceleratedDrawingEnabled CanvasUsesAcceleratedDrawing; do
+            for p in WebKitDebug WebKit WebKitExperimental; do
+              v=$(defaults read com.apple.Safari "$p$k" 2>/dev/null || echo unset)
+              echo "$p$k = $v"
+              [ "$v" = 0 ] || { echo "::error::Safari's $p$k is $v, not off"; exit 1; }
+            done
+          done
+          v=$(defaults read com.apple.Safari com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled 2>/dev/null || echo unset)
+          echo "WebKit2AcceleratedDrawingEnabled = $v"
+          [ "$v" = 0 ] || { echo "::error::Safari's WebKit2AcceleratedDrawingEnabled is $v, not off"; exit 1; }
       - run: pnpm test:parity
       # the gate must catch glass bent wrong in Safari and Firefox: this fails if any case lets it through
       - if: ${{ !cancelled() }}
@@ -81,4 +112,65 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: parity
+          path: test/parity/out/
+
+  # Not the gate, and never red: Safari as it comes, its GPU drawing on, on the gate's runner, against Chrome. It is
+  # the gate's negative control (Safari's floors over 20 here, under 20 in the gate, say the step that turns the GPU
+  # drawing off is what makes Safari draw), and the day its floors come back under 20, Safari's GPU drawing draws on
+  # GitHub's Apple Silicon runners and the gate can measure it instead (#19). Its summary is the job's summary
+  safari-gpu-canary:
+    name: safari gpu canary (not required)
+    needs: changes
+    if: ${{ always() && needs.changes.outputs.glass != 'false' }}
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - name: An Apple Silicon Mac
+        run: |
+          uname -m
+          sw_vers
+          echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+          [ "$(uname -m)" = arm64 ] || { echo "::error::the canary runs on Apple Silicon only, not $(uname -m)"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm bundle
+      - name: Chrome and Safari's WebDriver
+        run: |
+          platform=$([ "$(uname -m)" = arm64 ] && echo mac-arm64 || echo mac-x64)
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json \
+            | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')).channels.Stable.downloads.chrome; console.log(d.find((x) => x.platform === '$platform').url)")
+          curl -fsSL "$url" -o "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          chrome="$RUNNER_TEMP/chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          echo "CHROME_PATH=$chrome" >> "$GITHUB_ENV"
+          "$chrome" --version
+          sudo safaridriver --enable
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+      # Safari's preferences untouched. Chrome and Safari only, so --browsers, which CI refuses: CI emptied. Whatever it
+      # measures, the step passes and the job's summary says what it saw
+      - name: Safari with its GPU drawing, against Chrome
+        env:
+          CI: ''
+        run: |
+          set +e
+          node test/parity/run.mjs --browsers=chrome,safari
+          code=$?
+          {
+            echo "## Safari with its GPU drawing on (not the gate)"
+            echo
+            echo "test/parity exited $code. Floors over 20 (the page without glass against Chrome's) mean Safari's GPU drawing still rasterizes no page content on this runner; all under 20 mean it draws, and the gate could measure Safari as it comes (#19)."
+            echo
+            cat test/parity/out/summary.md 2>/dev/null || echo "(no summary.md)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: safari-gpu-canary
           path: test/parity/out/

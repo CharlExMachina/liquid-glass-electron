@@ -12,7 +12,9 @@
 // as Chrome's. A case passes when the browser's glass is no further from Chrome's than the ideal plus TOLERANCE, in
 // every measure. The page without glass (the floor, in the same box, not through the filter) is reported, and one too
 // far from Chrome's is a wrong capture. The overlay's form is typed into and clicked in every browser, and the page
-// must have seen both.
+// must have seen both. In Safari and Firefox each case's page must say it is that browser, not a Chromium, and show
+// the copy of the page the glass bends there ([data-lg-layer="mirror"]). summary.md says what it ran on (macOS, CPU,
+// GitHub's runner image) and how Safari drew (its GPU drawing on or off, from its preferences).
 //
 // On a Mac only (Safari). Safari's and Firefox's windows are captured by the window server, which needs Screen
 // Recording permission for the terminal; Safari needs "Allow remote automation" (or `sudo safaridriver --enable`).
@@ -26,8 +28,10 @@
 // test/parity/out/ (the self-check's: out/self-check/): per browser, its page without glass, plain and through the
 // filter; per case and browser, Chrome's glass, the browser's, the ideal, the browser's glass's difference from
 // Chrome's, the ideal's and the floor's (×4); and summary.md.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { machine } from 'node:os';
 import { extname, join, relative, resolve } from 'node:path';
 import { BROWSERS, until } from './browsers.mjs';
 import { CASES, SCENE, clipOf } from './cases.js';
@@ -176,6 +180,15 @@ async function shoot(session, c, flags = '') {
   return { image: crop(shot, 0, 0, SCENE.width * d, SCENE.height * d), ready };
 }
 
+// Safari and Firefox must be themselves, not a Chromium, and their glass the one drawn outside Chromium: the filter
+// over a copy of the page (src/mirror.ts), shown under the glass. A case that isn't fails
+const ENGINES = { safari: /AppleWebKit\/.*Version\/[\d.]+.*Safari\//, firefox: /Gecko\/.*Firefox\// };
+function isEngine(name, c, ready) {
+  if (!ENGINES[name]) return;
+  if (/Chrome\/|Chromium\/|HeadlessChrome/.test(ready.ua) || !ENGINES[name].test(ready.ua)) throw new Error(`${c.name}: ${name}'s page says its browser is ${ready.ua}`);
+  if (!ready.mirrors) throw new Error(`${c.name}: ${name} shows no copy of the page under the glass ([data-lg-layer="mirror"]): not the glass drawn outside Chromium`);
+}
+
 /** A case's clip of the scene, at `dpr`. */
 const inClip = (image, c, dpr) => crop(image, ...clipOf(c.box).map((v) => Math.round(v * dpr)));
 
@@ -247,7 +260,9 @@ async function inBrowser(name, dpr) {
       page = (await shoot(session)).image;
       filtered = (await shoot(session, undefined, '&filtered=1')).image;
       for (const c of cases) {
-        glass[c.name] = inClip((await shoot(session, c, selfCheck ? '&wrong=1' : '')).image, c, d);
+        const { image, ready } = await shoot(session, c, selfCheck ? '&wrong=1' : '');
+        isEngine(name, c, ready);
+        glass[c.name] = inClip(image, c, d);
         if (c.overlay && !selfCheck) result.form = await useForm(session);
       }
     } finally {
@@ -304,6 +319,12 @@ for (const r of results) {
   }
 }
 const ran = ['chrome', ...compared.filter((b) => b !== 'chrome')], skipped = REQUIRED.filter((b) => !run.includes(b));
+// the machine it ran on: macOS's version, the CPU (what Node runs on: x86_64 under Rosetta too), and GitHub's runner image
+let macos = '?';
+try {
+  macos = execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8', timeout: 10000 }).trim();
+} catch {}
+const host = `macOS ${macos}, ${machine()}, ${process.env.ImageOS ? `runner image ${process.env.ImageOS} ${process.env.ImageVersion ?? '?'}` : 'not a GitHub runner'}`;
 
 // summary.md
 const md = [
@@ -313,7 +334,8 @@ const md = [
     const versions = [...new Set([...(b === 'chrome' ? refs.map((r) => r.version) : []), ...results.filter((r) => r.name === b).map((r) => r.version)].filter(Boolean))];
     const dprs = [...new Set([...(b === 'chrome' ? refs.map((r) => r.dpr) : []), ...results.filter((r) => r.name === b).map((r) => r.dpr)].filter(Boolean))];
     return `${b}${b === 'chrome' ? ' (the reference)' : ''} ${versions.join(', ') || '(not started)'} at ${dprs.map((d) => `${d}×`).join(', ')}`;
-  }).join('; ')}.`,
+  }).join('; ')}.`, '',
+  `On: ${host}.`, '',
   skipped.length ? `Not run (--browsers): ${skipped.join(', ')}. This is not the gate's verdict.` : 'Every required browser ran.', '',
   `A case passes when the browser's glass is no further from Chrome's than Chrome's own glass is over a picture of that browser's page without glass, drawn through an SVG filter that changes nothing (the ideal), plus ${MEASURES.map((k) => `${k} ${TOLERANCE[k]}`).join(', ')}, in every measure. The floor is that page against Chrome's, in the same box, and fails the case only past ${FLOOR_LIMIT} (a wrong capture). Each cell: mean / rim / outliers.`, '',
 ];
@@ -333,7 +355,8 @@ if (!selfCheck) {
 }
 writeFileSync(join(OUT, 'summary.md'), md.join('\n'));
 
-console.log(`\nran: ${ran.join(', ')}${skipped.length ? ` (not run: ${skipped.join(', ')}; not the gate's verdict)` : ''}`);
+console.log(`\non: ${host}`);
+console.log(`ran: ${ran.join(', ')}${skipped.length ? ` (not run: ${skipped.join(', ')}; not the gate's verdict)` : ''}`);
 if (problems.length) console.log(`\n${problems.length} problem(s):\n${problems.map((p) => `  ${p}`).join('\n')}`);
 console.log(`\n${problems.length ? 'FAIL' : 'PASS'}${selfCheck ? ' (self-check)' : ''}: ${join(OUT, 'summary.md').slice(ROOT.length + 1)}`);
 process.exit(problems.length ? 1 : 0);

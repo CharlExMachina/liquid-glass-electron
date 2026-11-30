@@ -547,8 +547,23 @@ browser that can't start fails it. `--self-check` bends the glass half as much a
 Safari and Firefox, and fails unless every case catches it. Safari needs "Allow remote automation" in its Developer
 settings (or `sudo safaridriver --enable`). Safari's and Firefox's windows are captured by the window server, which
 needs Screen Recording permission for the terminal: Firefox's WebDriver screenshots leave out backdrop filters, and
-Safari's came back white on GitHub's runner. What each browser
-drew, the ideal, the differences and `summary.md` are in `test/parity/out/` (in CI, the run's artifact).
+Safari's came back white on GitHub's runner. In Safari and Firefox each case's page must also say it is that browser
+and show the copy of the page the glass bends there (`[data-lg-layer="mirror"]`). What each browser
+drew, the ideal, the differences and `summary.md` (with the macOS, CPU and runner image it ran on, and how Safari drew)
+are in `test/parity/out/` (in CI, the run's artifact).
+
+In CI the gate runs on GitHub's Apple Silicon runner (`macos-26`), never an Intel one: GitHub's x86_64 macOS runners
+have an announced end, August 2027, and an older Safari ([#19](https://github.com/CharlExMachina/liquid-glass-electron/issues/19)).
+There, Safari drawing on the GPU composites flat colours but rasterizes no text, gradient or image, so the workflow
+turns Safari's GPU drawing off in its preferences (and reads them back) and Safari draws the page on the CPU. That is
+the current Safari, but not the way users' Safari draws: a fault only Safari's GPU drawing has gets past the gate.
+How far Safari's glass moves between GPU and CPU drawing, since the glass outside Chromium became a filter over a copy
+of the page, has yet to be measured on a Mac, which GitHub's runners can't do (run `pnpm test:parity` on a Mac as it
+comes, then again with the workflow's preferences written, and compare the two `summary.md`). The numbers measured
+before that, on an Intel runner (Safari 26.6, run 46161600161, and an A/B of GPU drawing on and off), are context
+only. A second job, `safari gpu canary`, which isn't required and never fails, runs Safari as it comes on the same
+runner: its floors over 20 show the preferences are what make Safari draw there, and the day they come back under 20
+Safari's GPU drawing draws on GitHub's runner and the gate can measure it instead.
 
 `pnpm test:native` draws each case of `test/native/cases.js` with this library and compares it with SwiftUI's
 `glassEffect` drawing the same scene, captured on a Mac into `test/native/reference/` (`pnpm test:native --update`
