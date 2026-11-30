@@ -12,7 +12,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { crop, decodePng, toSrgb } from './png.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -202,6 +203,26 @@ async function firefox({ width, height }) {
   };
 }
 
+// Safari's GPU drawing, as its preferences say: these keys, all NO, turn it off (on GitHub's runners the gate does,
+// .github/workflows/parity.yml). Said in its version, so summary.md says how Safari drew
+const GPU_KEYS = [
+  ...['UseGPUProcessForDOMRenderingEnabled', 'UseGPUProcessForCanvasRenderingEnabled', 'AcceleratedDrawingEnabled', 'CanvasUsesAcceleratedDrawing']
+    .flatMap((k) => ['WebKitDebug', 'WebKit', 'WebKitExperimental'].map((p) => p + k)),
+  'com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled',
+];
+function safariDrawing() {
+  // each key read on its own, as the workflow reads them back (the whole domain's dump doesn't list them all)
+  const read = (k) => {
+    try {
+      return execFileSync('defaults', ['read', 'com.apple.Safari', k], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TOOL_MS }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const on = GPU_KEYS.filter((k) => read(k) !== '0');
+  return !on.length ? 'GPU drawing off' : on.length < GPU_KEYS.length ? `GPU drawing partly off, not ${on.join(', ')}` : 'GPU drawing on';
+}
+
 async function safari({ width, height }) {
   const port = await freePort();
   const child = spawn('safaridriver', ['-p', String(port)], { stdio: 'ignore' });
@@ -251,7 +272,7 @@ async function safari({ width, height }) {
   const front = () => call('POST', `${s}/window`, { handle });
   await front();
   return {
-    name: 'safari', version: `Safari/${created.capabilities.browserVersion}`, dpr,
+    name: 'safari', version: `Safari/${created.capabilities.browserVersion} (${safariDrawing()})`, dpr,
     navigate: (url) => call('POST', `${s}/url`, { url }),
     evaluate,
     // From the window server: on the GitHub runner, WebDriver's Take Screenshot came back white over a page that was
@@ -270,4 +291,65 @@ async function safari({ width, height }) {
   };
 }
 
-export const BROWSERS = { chrome, firefox, safari };
+/**
+ * WebKit as Playwright builds it (not Safari): on a Mac Apple's port, on Linux the GTK/WPE one. PLAYWRIGHT names the
+ * playwright package's directory (else `playwright` is imported), with its WebKit installed (`playwright install
+ * webkit`). WEBKIT_CAPTURE: `window` (headed, the window server's picture of its window, as Safari's and Firefox's:
+ * on a Mac only) or `page` (headless, Playwright's screenshot); by default `window` on a Mac, `page` elsewhere.
+ */
+const SETTLE_MS = 300;
+async function webkit({ width, height, dpr }) {
+  const capture = process.env.WEBKIT_CAPTURE ?? (process.platform === 'darwin' ? 'window' : 'page');
+  if (!['window', 'page'].includes(capture)) throw new Error(`WEBKIT_CAPTURE is ${capture}, not window or page`);
+  if (capture === 'window' && process.platform !== 'darwin') throw new Error('WEBKIT_CAPTURE=window is for a Mac (the window server)');
+  const from = process.env.PLAYWRIGHT;
+  let pw, pwVersion = '?';
+  try {
+    pw = await import(from ? pathToFileURL(join(from, 'index.mjs')).href : 'playwright');
+    if (from) pwVersion = JSON.parse(readFileSync(join(from, 'package.json'), 'utf8')).version;
+  } catch (e) {
+    throw new Error(`Playwright can't be loaded (PLAYWRIGHT names the playwright package's directory; install it with npm install --prefix <dir> playwright, then <dir>/node_modules/.bin/playwright install webkit): ${e.message}`);
+  }
+  const headless = capture === 'page';
+  let browser;
+  try {
+    browser = await pw.webkit.launch({ headless });
+  } catch (e) {
+    throw new Error(`Playwright's WebKit couldn't be started: ${e.message.split('\n')[0]}`);
+  }
+  // headless, at the device pixel ratio asked for (1 when none is); headed, at its display's, as Safari and Firefox
+  const page = await (await browser.newContext({ viewport: { width, height }, ...(headless ? { deviceScaleFactor: dpr ?? 1 } : {}) })).newPage();
+  const evaluate = (expression) => page.evaluate(expression);
+  const dir = mkdtempSync(join(tmpdir(), 'parity-webkit-'));
+  const port = process.platform === 'darwin' ? "Apple's port" : 'GTK/WPE port';
+  // the window's owner: a process of Playwright's WebKit build (its directory is in every one's path)
+  const build = dirname(pw.webkit.executablePath());
+  return {
+    name: 'webkit', version: `PlaywrightWebKit/${browser.version()} (Playwright ${pwVersion}, ${port}, ${capture === 'window' ? 'window server capture' : 'Playwright screenshot'})`,
+    dpr: Number(await evaluate('String(devicePixelRatio)')),
+    navigate: (url) => page.goto(url),
+    evaluate,
+    async screenshot() {
+      if (capture === 'page') return toSrgb(decodePng(await page.screenshot()));
+      // A headed WebKit's window can still show tiles of the page from before after the page says it's drawn: the
+      // window is taken until two pictures SETTLE_MS apart are the same, and one that never settles fails
+      const shot = () => windowShot('WebKit', pids(build), evaluate, '[screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight]', join(dir, 'shot.png'));
+      let last = await shot();
+      for (let end = Date.now() + 10000; Date.now() < end;) {
+        await sleep(SETTLE_MS);
+        const next = await shot();
+        if (next.width === last.width && next.height === last.height && Buffer.from(next.data).equals(Buffer.from(last.data))) return next;
+        last = next;
+      }
+      throw new Error(`WebKit's window didn't settle: no two pictures ${SETTLE_MS} ms apart were the same within 10 s`);
+    },
+    click: (x, y) => page.mouse.click(x, y),
+    type: (text) => page.keyboard.type(text),
+    async close() {
+      await browser.close().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+export const BROWSERS = { chrome, firefox, safari, webkit };
