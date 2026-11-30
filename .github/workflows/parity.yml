@@ -175,8 +175,8 @@ jobs:
           name: safari-gpu-canary
           path: test/parity/out/
 
-  # TEMPORARY (removed before merge): Playwright's WebKit against Chrome on three cases, captured two ways, on the
-  # Apple Silicon runner and on Linux, to choose the gate's WebKit (#19). Never red
+  # TEMPORARY (removed before merge): Playwright's WebKit against Chrome, every case, captured from its window on the
+  # Apple Silicon runner (Playwright's screenshot dropped the filter on a Mac and on Linux), for the gate's WebKit (#19)
   webkit-spike:
     name: webkit spike ${{ matrix.os }} ${{ matrix.capture }} (temporary)
     needs: changes
@@ -186,8 +186,6 @@ jobs:
       matrix:
         include:
           - { os: macos-26, capture: window }
-          - { os: macos-26, capture: page }
-          - { os: ubuntu-24.04, capture: page }
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 30
@@ -223,7 +221,7 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/spike"
           for mode in "" --self-check; do
-            node test/parity/run.mjs --browsers=chrome,webkit --case=bevel1,regular,overlay $mode
+            node test/parity/run.mjs --browsers=chrome,webkit $mode
             echo "exit $?"
           done
           { echo "## WebKit spike: ${{ matrix.os }}, ${{ matrix.capture }}"; cat test/parity/out/summary.md; cat test/parity/out/self-check/summary.md; } >> "$GITHUB_STEP_SUMMARY" 2>/dev/null

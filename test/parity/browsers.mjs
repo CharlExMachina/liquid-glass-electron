@@ -219,8 +219,8 @@ function safariDrawing() {
       return null;
     }
   };
-  const off = GPU_KEYS.filter((k) => read(k) === '0').length;
-  return off === GPU_KEYS.length ? 'GPU drawing off' : off ? `GPU drawing partly off, ${off} of ${GPU_KEYS.length} keys` : 'GPU drawing on';
+  const on = GPU_KEYS.filter((k) => read(k) !== '0');
+  return !on.length ? 'GPU drawing off' : on.length < GPU_KEYS.length ? `GPU drawing partly off, not ${on.join(', ')}` : 'GPU drawing on';
 }
 
 async function safari({ width, height }) {
@@ -297,6 +297,7 @@ async function safari({ width, height }) {
  * webkit`). WEBKIT_CAPTURE: `window` (headed, the window server's picture of its window, as Safari's and Firefox's:
  * on a Mac only) or `page` (headless, Playwright's screenshot); by default `window` on a Mac, `page` elsewhere.
  */
+const SETTLE_MS = 300;
 async function webkit({ width, height, dpr }) {
   const capture = process.env.WEBKIT_CAPTURE ?? (process.platform === 'darwin' ? 'window' : 'page');
   if (!['window', 'page'].includes(capture)) throw new Error(`WEBKIT_CAPTURE is ${capture}, not window or page`);
@@ -328,9 +329,20 @@ async function webkit({ width, height, dpr }) {
     dpr: Number(await evaluate('String(devicePixelRatio)')),
     navigate: (url) => page.goto(url),
     evaluate,
-    screenshot: async () => (capture === 'window'
-      ? windowShot('WebKit', pids(build), evaluate, '[screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight]', join(dir, 'shot.png'))
-      : toSrgb(decodePng(await page.screenshot()))),
+    async screenshot() {
+      if (capture === 'page') return toSrgb(decodePng(await page.screenshot()));
+      // A headed WebKit's window can still show tiles of the page from before after the page says it's drawn: the
+      // window is taken until two pictures SETTLE_MS apart are the same, and one that never settles fails
+      const shot = () => windowShot('WebKit', pids(build), evaluate, '[screenX + outerWidth - innerWidth, screenY + outerHeight - innerHeight]', join(dir, 'shot.png'));
+      let last = await shot();
+      for (let end = Date.now() + 10000; Date.now() < end;) {
+        await sleep(SETTLE_MS);
+        const next = await shot();
+        if (next.width === last.width && next.height === last.height && Buffer.from(next.data).equals(Buffer.from(last.data))) return next;
+        last = next;
+      }
+      throw new Error(`WebKit's window didn't settle: no two pictures ${SETTLE_MS} ms apart were the same within 10 s`);
+    },
     click: (x, y) => page.mouse.click(x, y),
     type: (text) => page.keyboard.type(text),
     async close() {
