@@ -210,13 +210,15 @@ const GPU_KEYS = [
   'com.apple.Safari.ContentPageGroupIdentifier.WebKit2AcceleratedDrawingEnabled',
 ];
 function safariDrawing() {
-  let prefs;
-  try {
-    prefs = execFileSync('defaults', ['read', 'com.apple.Safari'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: TOOL_MS });
-  } catch {
-    return "GPU drawing unknown: Safari's preferences can't be read";
-  }
-  const off = GPU_KEYS.filter((k) => new RegExp(`^\\s*"?${k.replaceAll('.', '\\.')}"?\\s*=\\s*0;`, 'm').test(prefs)).length;
+  // each key read on its own, as the workflow reads them back (the whole domain's dump doesn't list them all)
+  const read = (k) => {
+    try {
+      return execFileSync('defaults', ['read', 'com.apple.Safari', k], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: TOOL_MS }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const off = GPU_KEYS.filter((k) => read(k) === '0').length;
   return off === GPU_KEYS.length ? 'GPU drawing off' : off ? `GPU drawing partly off, ${off} of ${GPU_KEYS.length} keys` : 'GPU drawing on';
 }
 
